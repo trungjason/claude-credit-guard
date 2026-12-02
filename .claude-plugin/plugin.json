@@ -1,0 +1,11 @@
+{
+  "name": "credit-guard",
+  "version": "0.2.0",
+  "description": "Stop Claude Code at your plan limit instead of spending usage credits.",
+  "author": { "name": "trungjason" },
+  "homepage": "https://github.com/trungjason/claude-credit-guard",
+  "repository": "https://github.com/trungjason/claude-credit-guard",
+  "license": "MIT",
+  "keywords": ["usage-limits", "usage-credits", "extra-usage", "rate-limits", "hooks"],
+  "network": { "hosts": ["api.anthropic.com"] }
+}

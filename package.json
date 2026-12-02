@@ -1,6 +1,6 @@
 {
   "name": "claude-credit-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stop Claude Code at your plan limit instead of spending usage credits.",
   "license": "MIT",
   "engines": {

@@ -11,6 +11,7 @@ const { applyReading, ack, effectiveWindow, needsRefresh, decide, dollars, capMo
 const { formatReset, blockOutput, statusLineText } = require('./lib/format');
 const { parseSessionCaps, hasCaps, updateSession, sessionVerdict } = require('./lib/session');
 const { runPassthrough, combine } = require('./lib/passthrough');
+const { pluginEnv, syncRuntime, packageVersion } = require('./lib/runtime');
 
 const HOOK_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse']);
 const BACKOFF_MAX_MS = 300000;
@@ -202,6 +203,12 @@ async function main(argv, io) {
   const env = io.env || {};
   const p = paths(env);
   try { fs.mkdirSync(p.dir, { recursive: true }); } catch {}
+  if (argv[0] === 'hook' && pluginEnv(env)) {
+    // Keep the stable copy in the plugin data folder current (see lib/runtime.js).
+    try { syncRuntime(__dirname, pluginEnv(env).data, packageVersion(__dirname)); } catch (e) {
+      log(p.log, `ERROR runtime sync: ${e.code || e.message}`);
+    }
+  }
   const tz = env.USAGE_GUARD_TZ || undefined;
   const ctx = {
     env,

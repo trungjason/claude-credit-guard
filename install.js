@@ -6,7 +6,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize } = require('./lib/settings');
+const { guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize, hasGuardHook } = require('./lib/settings');
+const { syncRuntime, packageVersion } = require('./lib/runtime');
 
 const NAME = 'claude-credit-guard';
 const COPY = ['usage-guard.js', 'lib', 'README.md', 'LICENSE'];
@@ -105,10 +106,84 @@ function uninstall({ env = process.env, nowMs = Date.now() } = {}) {
   return { exitCode: 0, lines };
 }
 
+// Plugin mode. The plugin supplies the hooks, but plugins can't set a status line, so this
+// sets only statusLine, pointing at the stable runtime copy in the plugin data folder.
+// Run by the /credit-guard:statusline skill, which passes ${CLAUDE_PLUGIN_DATA}.
+function checkDataDir(dataDir) {
+  if (!dataDir || dataDir.includes('${') || !path.isAbsolute(dataDir)) {
+    return `${NAME}: no plugin data folder given (got "${dataDir || ''}"). Run this from the /credit-guard:statusline skill; nothing changed.`;
+  }
+  return null;
+}
+
+function installPluginStatusline({ env = process.env, dataDir, srcDir = __dirname, nowMs = Date.now() } = {}) {
+  const bad = checkDataDir(dataDir);
+  if (bad) return { exitCode: 1, lines: [bad] };
+  const loc = locations(env);
+  const lines = [];
+  const cur = readSettings(loc.settings);
+  if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
+
+  syncRuntime(srcDir, dataDir, packageVersion(srcDir));
+  const config = path.join(dataDir, 'config.json');
+  const cmds = guardCommands(dataDir);
+  const plan = planInstall(cur.settings, cmds, readConfig(config), { hooks: false });
+  backup(loc, cur.text, nowMs, lines);
+  fs.writeFileSync(config, serialize(plan.config, { indent: '  ', eol: '\n' }));
+  fs.writeFileSync(loc.settings, serialize(plan.settings, cur.fmt));
+  lines.push(plan.config.statusline_passthrough
+    ? `Status line: the guard, wrapping your existing one (${plan.config.statusline_passthrough}).`
+    : 'Status line: the guard.');
+  // validateShape has checked that every hook group is an object with a hooks list.
+  const manualHook = guardCommands(loc.installDir).hook;
+  if (Object.values(cur.settings.hooks || {}).some((groups) => hasGuardHook(groups, manualHook))) {
+    lines.push(`Warning: the manual install's hooks are also in settings.json, so two guards are running. Remove the manual install with: node <repo>/install.js --uninstall`);
+  }
+  lines.push('Restart Claude Code if the status line does not appear.');
+  return { exitCode: 0, lines };
+}
+
+function uninstallPluginStatusline({ env = process.env, dataDir, nowMs = Date.now() } = {}) {
+  const bad = checkDataDir(dataDir);
+  if (bad) return { exitCode: 1, lines: [bad] };
+  const loc = locations(env);
+  const lines = [];
+  const cur = readSettings(loc.settings);
+  if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
+  const configFile = path.join(dataDir, 'config.json');
+  const config = readConfig(configFile);
+  const cmds = guardCommands(dataDir);
+  if (cur.text !== null && cur.settings.statusLine && cur.settings.statusLine.command === cmds.statusline) {
+    backup(loc, cur.text, nowMs, lines);
+    fs.writeFileSync(loc.settings, serialize(planUninstall(cur.settings, cmds, config), cur.fmt));
+    lines.push('Removed the guard\'s status line (your original one is restored).');
+  } else {
+    lines.push('The guard\'s status line was not set; settings.json unchanged.');
+  }
+  delete config.statusline_original;
+  delete config.statusline_passthrough;
+  if (fs.existsSync(dataDir)) fs.writeFileSync(configFile, serialize(config, { indent: '  ', eol: '\n' }));
+  lines.push('The plugin keeps protecting you through its hooks.');
+  return { exitCode: 0, lines };
+}
+
+function argAfter(argv, flag) {
+  const i = argv.indexOf(flag);
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+
 if (require.main === module) {
-  const r = process.argv.includes('--uninstall') ? uninstall() : install();
+  const argv = process.argv.slice(2);
+  const un = argv.includes('--uninstall');
+  let r;
+  if (argv.includes('--plugin-statusline')) {
+    const dataDir = argAfter(argv, '--plugin-statusline');
+    r = un ? uninstallPluginStatusline({ dataDir }) : installPluginStatusline({ dataDir });
+  } else {
+    r = un ? uninstall() : install();
+  }
   for (const l of r.lines) (r.exitCode ? process.stderr : process.stdout).write(l + '\n');
   process.exitCode = r.exitCode;
 }
 
-module.exports = { install, uninstall, locations };
+module.exports = { install, uninstall, installPluginStatusline, uninstallPluginStatusline, locations };

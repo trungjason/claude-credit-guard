@@ -75,3 +75,60 @@ test('uninstall restores settings, removes install dir, keeps backups', () => {
   assert.equal(fs.existsSync(path.join(dir, 'claude-credit-guard')), false);
   assert.equal(backups(dir).length, 2);
 });
+
+// Plugin mode: the plugin supplies the hooks; install.js only manages the status line,
+// pointing it at the stable runtime copy in the plugin data folder.
+const { installPluginStatusline, uninstallPluginStatusline } = require('../install');
+
+test('plugin statusline: copies runtime, sets only statusLine, wraps the existing one', () => {
+  const dir = cfgDir('{\n  "model": "x",\n  "statusLine": { "type": "command", "command": "echo mine", "padding": 2 }\n}\n');
+  const data = path.join(dir, 'plugins', 'data', 'credit-guard-credit-guard');
+  const r = installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: data, srcDir: SRC, nowMs: NOW });
+  assert.equal(r.exitCode, 0, r.lines.join('\n'));
+  assert.ok(fs.existsSync(path.join(data, 'usage-guard.js')));
+  const s = read(dir);
+  assert.equal(s.hooks, undefined, 'no hooks: the plugin provides them');
+  assert.equal(s.statusLine.command, `node "${data.split(path.sep).join('/')}/usage-guard.js" statusline`);
+  assert.equal(s.statusLine.padding, 2);
+  assert.equal(backups(dir).length, 1);
+  const config = JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8'));
+  assert.equal(config.statusline_passthrough, 'echo mine');
+  assert.equal(r.lines.some((l) => /manual install/i.test(l)), false);
+});
+
+test('plugin statusline: keeps existing config.json settings', () => {
+  const dir = cfgDir('{}');
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), '{"credit_cap_usd": 35}');
+  installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: data, srcDir: SRC, nowMs: NOW });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).credit_cap_usd, 35);
+});
+
+test('plugin statusline: warns when the manual install is also present', () => {
+  const dir = cfgDir('{}');
+  install({ env: { CLAUDE_CONFIG_DIR: dir }, srcDir: SRC, nowMs: NOW });
+  const r = installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: path.join(dir, 'data'), srcDir: SRC, nowMs: NOW + 1000 });
+  assert.equal(r.exitCode, 0);
+  assert.ok(r.lines.some((l) => /manual install/i.test(l)), r.lines.join('\n'));
+});
+
+test('plugin statusline off: restores the original, keeps the data folder', () => {
+  const original = '{\n  "statusLine": {\n    "type": "command",\n    "command": "echo mine"\n  }\n}\n';
+  const dir = cfgDir(original);
+  const data = path.join(dir, 'data');
+  installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: data, srcDir: SRC, nowMs: NOW });
+  const r = uninstallPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: data, nowMs: NOW + 1000 });
+  assert.equal(r.exitCode, 0, r.lines.join('\n'));
+  assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), original);
+  assert.ok(fs.existsSync(path.join(data, 'usage-guard.js')));
+  const config = JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8'));
+  assert.equal(config.statusline_passthrough, undefined);
+});
+
+test('plugin statusline: refuses an unsubstituted data folder', () => {
+  const dir = cfgDir('{}');
+  const r = installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: '${CLAUDE_PLUGIN_DATA}', srcDir: SRC, nowMs: NOW });
+  assert.equal(r.exitCode, 1);
+  assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), '{}');
+});

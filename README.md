@@ -12,17 +12,46 @@ You can also set your own limits: a cap for one forgotten long-running job, or a
 
 Needs Node.js 20 or newer. There are no dependencies.
 
+### As a Claude Code plugin (recommended)
+
+In Claude Code, run:
+
+```text
+/plugin install credit-guard --marketplace trungjason/claude-credit-guard
+```
+
+On Claude Code versions older than 2.1.275, run these two commands instead:
+
+```text
+/plugin marketplace add trungjason/claude-credit-guard
+/plugin install credit-guard@credit-guard
+```
+
+The guard starts working straight away. To see usage under the prompt, also run:
+
+```text
+/credit-guard:statusline on
+```
+
+The status line then shows something like:
+
+```text
+5h 41% · wk 33% · credits $12.50/$40.00
+```
+
+Ask for `/credit-guard:status` at any time to see what the guard sees. More in [Plugin details](#plugin-details).
+
+### Without the plugin system
+
 ```sh
 git clone https://github.com/trungjason/claude-credit-guard
 node claude-credit-guard/install.js
 node ~/.claude/claude-credit-guard/usage-guard.js status
 ```
 
-Then restart any Claude Code sessions that are already running. The status line now shows something like:
+This adds the hooks and the status line to your `settings.json`, after backing it up. Then restart any Claude Code sessions that are already running.
 
-```text
-5h 41% · wk 33% · credits $12.50/$40.00
-```
+**Use one install or the other, not both.** Otherwise two guards run.
 
 ## How it works
 
@@ -82,11 +111,24 @@ If you don't mind spending some credits, set a ceiling in `config.json`, next to
 | Command | What it does |
 |---|---|
 | `node <install dir>/usage-guard.js status` | Shows current usage, the decision and any error, as JSON. |
-| `node <install dir>/usage-guard.js ack` | Resumes after a credit-tripwire stop, using the current spend as the new baseline. |
+| `node <install dir>/usage-guard.js ack` | Resumes after a credit-tripwire stop, using the current spend as the new baseline. Run it in a terminal: while the guard is stopped, Claude Code can't run it for you. |
 | `USAGE_GUARD_OFF=1 claude` | Starts Claude Code with the guard switched off for that session. |
-| `node install.js --uninstall` | Removes the guard. |
+| `node install.js --uninstall` | Removes the manual install. For the plugin, see [Uninstall](#uninstall). |
 
-`<install dir>` is `~/.claude/claude-credit-guard`, or `$CLAUDE_CONFIG_DIR/claude-credit-guard` if you set that variable.
+`<install dir>` is where the guard keeps its settings and state:
+
+- **Plugin:** `~/.claude/plugins/data/credit-guard-credit-guard`.
+- **Manual install:** `~/.claude/claude-credit-guard`.
+
+With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. The stop message always prints the exact `ack` command, so you can copy it from there.
+
+## Plugin details
+
+- **Hooks.** The plugin brings its own hooks, the same three as the manual install. It doesn't edit `settings.json` for them.
+- **Settings and state** live in the plugin's data folder, `~/.claude/plugins/data/credit-guard-credit-guard/`, so they survive plugin updates. Put `config.json` there (see [Settings](#settings-configjson)).
+- **Status line.** Plugins can't add a status line themselves, so `/credit-guard:statusline on` writes it to your `settings.json`, after a backup. If you already have a status line, the guard shows it next to its own. `/credit-guard:statusline off` puts yours back.
+- **The stable copy.** Claude Code keeps each plugin version in a new folder. So the guard also keeps a copy of itself in the data folder, and refreshes it when the plugin updates. The status line and the `ack` and `status` commands run that copy.
+- **`/credit-guard:status`** asks Claude to run `status` and explain the result. When the guard has stopped work, run `status` in a terminal instead, because the stop blocks prompts too.
 
 ## Settings (`config.json`)
 
@@ -124,6 +166,11 @@ Set `USAGE_GUARD_TZ` (for example `Europe/Berlin`) to change the time zone used 
   - A subagent's tool calls carry its parent's session id, so they count toward the parent's budget.
   - `claude --resume` keeps the same session id, so a resumed session keeps its budget.
   - Install and uninstall round-trip `settings.json` (equal as JSON; spacing may change).
+- **Plugin, Windows, Claude Code 2.1.334:** checked on 2026-12-02.
+  - `claude plugin validate` passes.
+  - Installing from the repo as a marketplace works.
+  - In a live `claude -p` session, the plugin's hooks fired, read usage and kept their state in the plugin data folder.
+  - Turning the status line on and off round-trips `settings.json`.
 - **Linux and macOS:** automated tests only (CI). The macOS Keychain lookup has not been tried on a real Mac yet.
 
 Reports from other setups are welcome. Please open an issue.
@@ -143,6 +190,15 @@ Reports from other setups are welcome. Please open an issue.
 - It stops when it can't confirm usage near the limit.
 
 ## Uninstall
+
+**Plugin:** turn the status line off first, because uninstalling deletes the data folder it runs from:
+
+```text
+/credit-guard:statusline off
+/plugin uninstall credit-guard@credit-guard
+```
+
+**Manual install:**
 
 ```sh
 node claude-credit-guard/install.js --uninstall

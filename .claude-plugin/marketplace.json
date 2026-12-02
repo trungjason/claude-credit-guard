@@ -1,0 +1,12 @@
+{
+  "name": "credit-guard",
+  "owner": { "name": "trungjason" },
+  "description": "Claude Code guard that stops work at your plan limit instead of spending usage credits.",
+  "plugins": [
+    {
+      "name": "credit-guard",
+      "source": "./",
+      "description": "Stop Claude Code at your plan limit instead of spending usage credits."
+    }
+  ]
+}
