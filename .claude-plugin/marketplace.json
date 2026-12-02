@@ -1,5 +1,5 @@
 {
-  "name": "credit-guard",
+  "name": "trungjason",
   "owner": { "name": "trungjason" },
   "description": "Claude Code guard that stops work at your plan limit instead of spending usage credits.",
   "plugins": [

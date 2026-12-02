@@ -82,7 +82,7 @@ const { installPluginStatusline, uninstallPluginStatusline } = require('../insta
 
 test('plugin statusline: copies runtime, sets only statusLine, wraps the existing one', () => {
   const dir = cfgDir('{\n  "model": "x",\n  "statusLine": { "type": "command", "command": "echo mine", "padding": 2 }\n}\n');
-  const data = path.join(dir, 'plugins', 'data', 'credit-guard-credit-guard');
+  const data = path.join(dir, 'plugins', 'data', 'credit-guard-trungjason');
   const r = installPluginStatusline({ env: { CLAUDE_CONFIG_DIR: dir }, dataDir: data, srcDir: SRC, nowMs: NOW });
   assert.equal(r.exitCode, 0, r.lines.join('\n'));
   assert.ok(fs.existsSync(path.join(data, 'usage-guard.js')));

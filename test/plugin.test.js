@@ -26,7 +26,7 @@ test('plugin.json: allowed name, version matches package.json, declares the endp
 
 test('marketplace.json lists the repo root as the plugin', () => {
   const m = readJson('.claude-plugin', 'marketplace.json');
-  assert.equal(m.name, 'credit-guard');
+  assert.equal(m.name, 'trungjason');
   assert.equal(m.plugins.length, 1);
   assert.equal(m.plugins[0].name, 'credit-guard');
   assert.equal(m.plugins[0].source, './');

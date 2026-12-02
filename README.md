@@ -1,12 +1,37 @@
-# claude-credit-guard
+<p align="center">
+  <img src="assets/logo.svg" alt="credit-guard logo: a shield with a gauge that stops short of the red zone" width="128" height="128">
+</p>
 
-**Stop Claude Code at your plan limit instead of spending usage credits.**
+<h1 align="center">claude-credit-guard</h1>
+
+<p align="center">
+  <strong>Stop Claude Code at your plan limit instead of spending usage credits.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/trungjason/claude-credit-guard/actions/workflows/test.yml"><img src="https://github.com/trungjason/claude-credit-guard/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/trungjason/claude-credit-guard/releases"><img src="https://img.shields.io/github/v/release/trungjason/claude-credit-guard" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/trungjason/claude-credit-guard" alt="MIT licence"></a>
+  <a href="https://github.com/trungjason/claude-credit-guard/stargazers"><img src="https://img.shields.io/github/stars/trungjason/claude-credit-guard?style=flat" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#limits-you-can-set">Limits</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
 You're on a Claude **Team or Enterprise seat**, and your org has turned on **usage credits** (extra usage). When you hit your 5-hour or weekly limit, Claude Code quietly keeps going and the cost comes out of credits. You're **not an admin**, so you can't turn credits off.
 
 This guard watches your plan usage while Claude Code runs and **stops all work at 95%** of either limit. Your sessions then wait for the reset instead of spending credits. If a single credit is spent anyway, it stops immediately.
 
 You can also set your own limits: a cap for one forgotten long-running job, or a monthly credit budget.
+
+```text
+Usage guard: weekly limit at 95.3% (stop at 95%). Resets Mon 7 Dec 15:59. Work stopped to avoid usage credits.
+```
 
 ## Quick start
 
@@ -24,10 +49,16 @@ On Claude Code versions older than 2.1.275, run these two commands instead:
 
 ```text
 /plugin marketplace add trungjason/claude-credit-guard
-/plugin install credit-guard@credit-guard
+/plugin install credit-guard@trungjason
 ```
 
-The guard starts working straight away. To see usage under the prompt, also run:
+From a terminal (Claude Code 2.1.292 or newer):
+
+```sh
+claude plugin install credit-guard --marketplace trungjason/claude-credit-guard
+```
+
+Sessions that were already open pick it up after `/reload-plugins` or a restart. To see usage under the prompt, also run:
 
 ```text
 /credit-guard:statusline on
@@ -117,7 +148,7 @@ If you don't mind spending some credits, set a ceiling in `config.json`, next to
 
 `<install dir>` is where the guard keeps its settings and state:
 
-- **Plugin:** `~/.claude/plugins/data/credit-guard-credit-guard`.
+- **Plugin:** `~/.claude/plugins/data/credit-guard-trungjason`.
 - **Manual install:** `~/.claude/claude-credit-guard`.
 
 With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. The stop message always prints the exact `ack` command, so you can copy it from there.
@@ -125,7 +156,7 @@ With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. The stop mes
 ## Plugin details
 
 - **Hooks.** The plugin brings its own hooks, the same three as the manual install. It doesn't edit `settings.json` for them.
-- **Settings and state** live in the plugin's data folder, `~/.claude/plugins/data/credit-guard-credit-guard/`, so they survive plugin updates. Put `config.json` there (see [Settings](#settings-configjson)).
+- **Settings and state** live in the plugin's data folder, `~/.claude/plugins/data/credit-guard-trungjason/`, so they survive plugin updates. Put `config.json` there (see [Settings](#settings-configjson)).
 - **Status line.** Plugins can't add a status line themselves, so `/credit-guard:statusline on` writes it to your `settings.json`, after a backup. If you already have a status line, the guard shows it next to its own. `/credit-guard:statusline off` puts yours back.
 - **The stable copy.** Claude Code keeps each plugin version in a new folder. So the guard also keeps a copy of itself in the data folder, and refreshes it when the plugin updates. The status line and the `ack` and `status` commands run that copy.
 - **`/credit-guard:status`** asks Claude to run `status` and explain the result. When the guard has stopped work, run `status` in a terminal instead, because the stop blocks prompts too.
@@ -157,6 +188,23 @@ Set `USAGE_GUARD_TZ` (for example `Europe/Berlin`) to change the time zone used 
 - **Idle windows can show old numbers.** An idle Claude Code window can redraw its status line with outdated usage figures. The guard takes the higher of its two sources, so this can only make it stop early, for up to a minute.
 - **Missing reset times.** When the endpoint returns no reset time for a window, a stop message says "can't confirm" rather than giving the time.
 - **Old readings count when nothing newer exists.** A reading up to 5 minutes old is still used.
+
+## FAQ
+
+**Does it work on Pro or Max plans?**
+Probably: those plans report the same 5-hour and weekly windows. It has only been tested on a Team seat, though, so please report how it goes.
+
+**Is my login token safe?**
+The guard reads the token Claude Code already keeps on your machine and sends it only to Anthropic's usage address. It never prints, logs, stores or refreshes it. The plugin declares that one host (`api.anthropic.com`) in its manifest. See [SECURITY.md](.github/SECURITY.md).
+
+**What happens to a task that's running when the limit is hit?**
+The guard blocks the next tool call and Claude Code ends the turn. Nothing is lost. After the reset, carry on with `claude --continue`.
+
+**How do I switch it off for a while?**
+For one session, start Claude Code with `USAGE_GUARD_OFF=1 claude`. For the plugin, run `claude plugin disable credit-guard@trungjason` in a terminal, and `claude plugin enable credit-guard@trungjason` to switch it back on. Then run `/reload-plugins` in open sessions.
+
+**Plugin or manual install?**
+Pick the plugin, unless you can't use plugins (for example, your org restricts them). Both run the same code. Don't install both.
 
 ## Where it was tested
 
@@ -195,7 +243,7 @@ Reports from other setups are welcome. Please open an issue.
 
 ```text
 /credit-guard:statusline off
-/plugin uninstall credit-guard@credit-guard
+/plugin uninstall credit-guard@trungjason
 ```
 
 **Manual install:**
@@ -206,6 +254,22 @@ node claude-credit-guard/install.js --uninstall
 
 This puts your original status line back, removes the guard's hooks and deletes the installed folder. The `settings.json` backups are kept.
 
+## Contributing
+
+Bug reports, setup reports ("works on my Mac") and fixes are welcome. See [CONTRIBUTING.md](.github/CONTRIBUTING.md) to get started. The tests run with plain `node --test` and need no dependencies.
+
+Please report security problems privately, as described in [SECURITY.md](.github/SECURITY.md). Everyone taking part agrees to follow the [code of conduct](.github/CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Licence
 
 MIT © trungjason
+
+## Star history
+
+<a href="https://star-history.com/#trungjason/claude-credit-guard&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=trungjason/claude-credit-guard&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=trungjason/claude-credit-guard&type=Date">
+    <img alt="Star history chart for trungjason/claude-credit-guard" src="https://api.star-history.com/svg?repos=trungjason/claude-credit-guard&type=Date">
+  </picture>
+</a>

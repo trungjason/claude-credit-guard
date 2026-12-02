@@ -1,0 +1,66 @@
+name: Bug report
+description: The guard stopped work when it shouldn't have, didn't stop when it should, or broke something.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste your login token, `.credentials.json` or anything from your Keychain.**
+        Usage percentages and credit amounts are fine to share; remove anything you consider private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - Plugin (/plugin install)
+        - Manual (node install.js)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `claude --version` and `node --version`, plus the guard version (plugin version or package.json).
+      placeholder: "Claude Code 2.1.334, Node 22.12.0, credit-guard 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Plan
+      options:
+        - Team
+        - Enterprise
+        - Pro
+        - Max
+        - Other / not sure
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of the status command
+      description: Run `node <install dir>/usage-guard.js status` (see the README's Commands section).
+      render: json
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant lines from usage-guard.log
+      description: In the same folder as the status command. The log never contains your token.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Your config.json, if you have one
+      render: json

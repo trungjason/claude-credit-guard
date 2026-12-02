@@ -19,9 +19,9 @@ The guard only works as persistent hooks. So the author chose the format Claude 
 
 1. The repo root is a valid plugin and a valid marketplace. Install is:
    `/plugin install credit-guard --marketplace trungjason/claude-credit-guard`
-   (or `/plugin marketplace add trungjason/claude-credit-guard`, then `/plugin install credit-guard@credit-guard`).
+   (or `/plugin marketplace add trungjason/claude-credit-guard`, then `/plugin install credit-guard@trungjason`).
 2. Plugin hooks give the same protection as the manual install: UserPromptSubmit, PreToolUse `*` and PostToolUse `*`, all running `usage-guard.js hook`.
-3. Plugin state and config live in the plugin's persistent data folder (`${CLAUDE_PLUGIN_DATA}`, which is `~/.claude/plugins/data/credit-guard-credit-guard/`), so they survive plugin updates.
+3. Plugin state and config live in the plugin's persistent data folder (`${CLAUDE_PLUGIN_DATA}`, which is `~/.claude/plugins/data/credit-guard-trungjason/`), so they survive plugin updates.
 4. Optional status line: a plugin skill, `/credit-guard:statusline`, adds it to `settings.json` or removes it, wrapping the user's own status line as the manual install does.
 5. `/credit-guard:status` shows the guard's status. The `ack` command shown in a tripwire stop message works from a terminal in plugin mode.
 6. The manual install (`node install.js`) keeps working unchanged.
@@ -50,7 +50,7 @@ From the Claude Code docs (plugins manifest reference, components, hooks), check
 Proven by a spike (local marketplace, temp `CLAUDE_CONFIG_DIR`, Claude Code 2.1.334):
 - `marketplace.json` with `"source": "./"` (the repo root as the plugin) installs, and `claude plugin validate .` passes.
 - Exec-form hooks (`"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/usage-guard.js", "hook"]`) validate. They avoid depending on a shell, which matters on Windows.
-- The data folder is `plugins/data/credit-guard-credit-guard/`.
+- The data folder is `plugins/data/credit-guard-trungjason/`.
 - Declaring `network.hosts: ["api.anthropic.com"]` in `plugin.json` satisfies the validator's host check.
 
 ## The design
@@ -72,7 +72,7 @@ Rejected alternatives:
 ### Files added
 
 - `.claude-plugin/plugin.json`: name `credit-guard`, version (kept equal to `package.json`, tested), description, author, license, homepage/repository, keywords, `network.hosts: ["api.anthropic.com"]`.
-- `.claude-plugin/marketplace.json`: name `credit-guard`, owner, description, one plugin entry with `"source": "./"`.
+- `.claude-plugin/marketplace.json`: name `trungjason` (unique, per the docs' advice; the install ID is `credit-guard@trungjason`), owner, description, and one plugin entry with `"source": "./"`.
 - `hooks/hooks.json`: the three events above, in exec form, with a 10 s timeout (the same as the installer).
 - `skills/status/SKILL.md`: runs `node "${CLAUDE_PLUGIN_DATA}/usage-guard.js" status` and explains the JSON in plain words.
 - `skills/statusline/SKILL.md`: user-invoked only (`disable-model-invocation: true`). It runs `node "${CLAUDE_PLUGIN_ROOT}/install.js" --plugin-statusline "${CLAUDE_PLUGIN_DATA}"`, adding `--uninstall` for "off". Before running, it tells the user that this edits `settings.json` and backs it up first.
@@ -87,7 +87,7 @@ Rejected alternatives:
 ### README
 
 - A new quick start leads with the plugin install line. The manual install moves under "Install without the plugin system".
-- A plugin section covers: where `config.json` lives, the statusline skill, the `ack` path, and how to uninstall (turn the status line off first, then `/plugin uninstall credit-guard@credit-guard`). It warns against running both installs at once.
+- A plugin section covers: where `config.json` lives, the statusline skill, the `ack` path, and how to uninstall (turn the status line off first, then `/plugin uninstall credit-guard@trungjason`). It warns against running both installs at once.
 
 ## Left to the builder
 
