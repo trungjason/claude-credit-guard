@@ -1,0 +1,3 @@
+{"five_hour":{"utilization":13.0,"utilization_precise":12.3,"resets_at":"2026-12-02T07:00:00.000000+00:00"},
+ "seven_day":{"utilization":34.0,"utilization_precise":33.7,"resets_at":"2026-12-07T09:00:00.000000+00:00"},
+ "extra_usage":{"is_enabled":true,"monthly_limit":4000,"used_credits":1250.0,"utilization":31.25,"currency":"USD","user_disabled":false,"spend_limit_reached":false}}

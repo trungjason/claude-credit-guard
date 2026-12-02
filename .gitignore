@@ -1,0 +1,6 @@
+state.json*
+*.log*
+*.tmp
+refresh.lock
+node_modules/
+.superpowers/

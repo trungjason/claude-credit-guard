@@ -1,0 +1,303 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { DEFAULTS } = require('../lib/config');
+const { defaultState } = require('../lib/state');
+const { parseEndpoint } = require('../lib/sources');
+const { applyReading, updateTripwire, ack, effectiveWindow, needsRefresh, decide } = require('../lib/decide');
+
+const NOW = Date.parse('2026-12-02T03:00:00Z');
+const cfg = { ...DEFAULTS, endpoint_ttl_s: 30 }; // tests were written for a 30 s endpoint TTL
+const fmt = () => 'T';
+const fixture = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'endpoint-sample.json'), 'utf8'));
+
+function endpointReading({ at = NOW, five = null, seven = null, credits = null } = {}) {
+  return { at, five_hour: five, seven_day: seven, credits };
+}
+function withEndpoint(r) { return applyReading(defaultState(), r, 'endpoint'); }
+
+test('allows at 40%', () => {
+  const s = withEndpoint(parseEndpoint(fixture(), NOW));
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, undefined);
+});
+
+test('blocks weekly at 95', () => {
+  const s = withEndpoint(endpointReading({ five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 95, resetsAt: NOW + 3600e3 } }));
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, 'Usage guard: weekly limit at 95.0% (stop at 95%). Resets T. Work stopped to avoid usage credits.');
+});
+
+test('blocks 5-hour at 99.9, allows 5-hour at 94.9', () => {
+  let s = withEndpoint(endpointReading({ five: { pct: 99.9, resetsAt: NOW + 1e6 }, seven: { pct: 10, resetsAt: NOW + 1e6 } }));
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.match(d.message, /^Usage guard: 5-hour limit at 99\.9%/);
+  s = withEndpoint(endpointReading({ five: { pct: 94.9, resetsAt: NOW + 1e6 }, seven: { pct: 10, resetsAt: NOW + 1e6 } }));
+  assert.equal(decide(s, cfg, NOW, fmt).verdict, 'allow');
+});
+
+test('merge takes max of fresh sources', () => {
+  let s = withEndpoint(endpointReading({ five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 90, resetsAt: NOW + 1e6 } }));
+  s = applyReading(s, { at: NOW, five_hour: null, seven_day: { pct: 96, resetsAt: NOW + 1e6 } }, 'statusline');
+  assert.equal(decide(s, cfg, NOW, fmt).verdict, 'block');
+});
+
+test('old status line ignored when fresh endpoint exists', () => {
+  let s = applyReading(defaultState(), { at: NOW - 120e3, five_hour: null, seven_day: { pct: 96, resetsAt: NOW + 1e6 } }, 'statusline');
+  s = applyReading(s, endpointReading({ five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 50, resetsAt: NOW + 1e6 } }), 'endpoint');
+  assert.equal(decide(s, cfg, NOW, fmt).verdict, 'allow');
+});
+
+test('reading taken after its reset time still high: unconfirmed block (spec step 3)', () => {
+  const s = withEndpoint(endpointReading({ five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 97, resetsAt: NOW - 1 } }));
+  assert.deepEqual(effectiveWindow(s, 'seven_day', cfg, NOW), { status: 'known', pct: 97, resetsAt: NOW - 1, at: NOW });
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 97.0%, unconfirmed stop at 85%): reset-pending. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+});
+
+test('old high reading from before a reset that has passed: allow with warning (Review Focus 3)', () => {
+  const s = withEndpoint(endpointReading({ at: NOW - 10e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 97, resetsAt: NOW - 5e3 } }));
+  s.lastError = 'timeout';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, 'Usage guard: usage data unavailable (timeout); allowing work.');
+});
+
+test('stale data near limit blocks', () => {
+  const s = withEndpoint(endpointReading({ at: NOW - 400e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 88, resetsAt: NOW + 1e6 } }));
+  s.lastError = 'http-401';
+  assert.deepEqual(effectiveWindow(s, 'seven_day', cfg, NOW), { status: 'unknown' });
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 88.0%, unconfirmed stop at 85%): http-401. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+});
+
+test('stale data far from limit warns', () => {
+  const s = withEndpoint(endpointReading({ at: NOW - 400e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 40, resetsAt: NOW + 1e6 } }));
+  s.lastError = 'http-401';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, 'Usage guard: usage data unavailable (http-401); allowing work.');
+});
+
+test('no data at all warns', () => {
+  const s = defaultState();
+  s.lastError = 'no-credentials';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, 'Usage guard: usage data unavailable (no-credentials); allowing work. ' + NO_TOKEN_WARN);
+});
+
+test('tripwire sequence', () => {
+  const c = (used) => ({ enabled: true, used, limit: 4000 });
+  let tw = updateTripwire(defaultState().tripwire, c(1250));
+  assert.deepEqual(tw, { baseline: 1250, tripped: false, from: null, to: null });
+  tw = updateTripwire(tw, c(1250.3));
+  assert.equal(tw.tripped, false);
+  tw = updateTripwire(tw, c(1258));
+  assert.deepEqual(tw, { baseline: 1250, tripped: true, from: 1250, to: 1258 });
+
+  const s = withEndpoint(parseEndpoint(fixture(), NOW));
+  s.tripwire = tw;
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, `Usage guard: usage credits rose from $12.50 to $12.58. Work stopped. Run "${require('../lib/decide').ackCommand()}" to resume.`);
+
+  tw = updateTripwire(tw, c(100));
+  assert.equal(tw.tripped, true);
+  tw = ack(tw, c(100));
+  assert.deepEqual(tw, { baseline: 100, tripped: false, from: null, to: null });
+  assert.throws(() => ack(tw, null), /credits unknown/);
+});
+
+test('rollover lowers baseline', () => {
+  const tw = updateTripwire({ baseline: 1250, tripped: false, from: null, to: null }, { enabled: true, used: 0, limit: 4000 });
+  assert.deepEqual(tw, { baseline: 0, tripped: false, from: null, to: null });
+});
+
+test('credits disabled leaves tripwire alone', () => {
+  const before = { baseline: 1250, tripped: false, from: null, to: null };
+  assert.deepEqual(updateTripwire(before, { enabled: false, used: 9999, limit: 4000 }), before);
+  assert.deepEqual(updateTripwire(before, null), before);
+});
+
+test('applyReading from endpoint runs tripwire and clears lastError', () => {
+  let s = defaultState();
+  s.lastError = 'timeout';
+  s = applyReading(s, parseEndpoint(fixture(), NOW), 'endpoint');
+  assert.equal(s.lastError, null);
+  assert.equal(s.tripwire.baseline, 1250);
+  assert.deepEqual(s.credits, { enabled: true, used: 1250, limit: 4000 });
+  assert.equal(s.lastKnown.seven_day.pct, 33.7);
+});
+
+test('needsRefresh', () => {
+  assert.equal(needsRefresh(defaultState(), cfg, NOW), true);
+  const mk = (at, seven) => withEndpoint(endpointReading({ at, five: { pct: 5, resetsAt: NOW + 1e6 }, seven }));
+  assert.equal(needsRefresh(mk(NOW - 10e3, { pct: 40, resetsAt: NOW + 1e6 }), cfg, NOW), false);
+  assert.equal(needsRefresh(mk(NOW - 31e3, { pct: 40, resetsAt: NOW + 1e6 }), cfg, NOW), true);
+  assert.equal(needsRefresh(mk(NOW - 10e3, { pct: 97, resetsAt: NOW - 5e3 }), cfg, NOW), true);
+  assert.equal(needsRefresh(mk(NOW - 1e3, { pct: 97, resetsAt: NOW - 5e3 }), cfg, NOW), false);
+});
+
+test('I4: expired token relaxes the unconfirmed band to the threshold', () => {
+  const mk = (pct) => {
+    const s = withEndpoint(endpointReading({ at: NOW - 400e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct, resetsAt: NOW + 1e6 } }));
+    s.lastError = 'token-expired';
+    return s;
+  };
+  const a = decide(mk(88), cfg, NOW, fmt);
+  assert.equal(a.verdict, 'allow');
+  assert.equal(a.warn, 'Usage guard: usage data unavailable (token-expired); allowing work.');
+  assert.equal(decide(mk(96), cfg, NOW, fmt).verdict, 'block');
+});
+
+test('ackCommand points at this repo', () => {
+  const { ackCommand } = require('../lib/decide');
+  const c = ackCommand();
+  assert.match(c, /^node ".*\/usage-guard\.js" ack$/);
+  assert.equal(c.includes('\\'), false);
+});
+
+const NO_TOKEN_WARN = 'Usage guard: no login token found (no-credentials); credit protection is off. Plan limits still apply through the status line.';
+
+test('no-token warns that credit protection is off', () => {
+  const s = applyReading(defaultState(), { at: NOW, five_hour: { pct: 40, resetsAt: NOW + 1e6 }, seven_day: { pct: 40, resetsAt: NOW + 1e6 } }, 'statusline');
+  s.lastError = 'no-credentials';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, NO_TOKEN_WARN);
+});
+
+test('token-expired gets no no-token warning', () => {
+  const s = applyReading(defaultState(), { at: NOW, five_hour: { pct: 40, resetsAt: NOW + 1e6 }, seven_day: { pct: 40, resetsAt: NOW + 1e6 } }, 'statusline');
+  s.lastError = 'token-expired';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, "Usage guard: can't read credit spend (token-expired); the credit tripwire is paused. Plan limits still apply.");
+});
+
+// ---- Monthly credit cap (Task 4) ----
+function capCfg(extra = {}) {
+  const c = { ...DEFAULTS, credit_cap_usd: 35, ...extra };
+  Object.defineProperty(c, 'explicit', { value: new Set(Object.keys(extra).filter((k) => k.startsWith('threshold_'))), enumerable: false });
+  return c;
+}
+function capState({ used = 1250, five = 50, seven = 50, at = NOW, enabled = true, resetsAt = NOW + 1e6, c = capCfg() } = {}) {
+  return applyReading(defaultState(), endpointReading({
+    at,
+    five: { pct: five, resetsAt },
+    seven: { pct: seven, resetsAt },
+    credits: { enabled, used, limit: 4000 },
+  }), 'endpoint', c);
+}
+
+test('cap: 3449 allows, 3450 blocks', () => {
+  const c = capCfg();
+  assert.equal(decide(capState({ used: 3449 }), c, NOW, fmt).verdict, 'allow');
+  const d = decide(capState({ used: 3450 }), c, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, 'Usage guard: monthly credit cap reached ($34.50 of $35.00, stop at $34.50). Work stopped until your monthly credits reset.');
+});
+
+test('cap below current spend blocks at once', () => {
+  const c = capCfg({});
+  c.credit_cap_usd = 10;
+  const d = decide(capState({ used: 1250, c }), c, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, 'Usage guard: monthly credit cap reached ($12.50 of $10.00, stop at $9.50). Work stopped until your monthly credits reset.');
+});
+
+test('cap: monthly figure falls, so allow', () => {
+  const c = capCfg();
+  let s = capState({ used: 3460 });
+  assert.equal(decide(s, c, NOW, fmt).verdict, 'block');
+  s = applyReading(s, endpointReading({ at: NOW + 1, five: { pct: 1, resetsAt: NOW + 1e6 }, seven: { pct: 1, resetsAt: NOW + 1e6 }, credits: { enabled: true, used: 100, limit: 4000 } }), 'endpoint', c);
+  assert.equal(decide(s, c, NOW + 1, fmt).verdict, 'allow');
+});
+
+test('cap: tripwire tripped is ignored and its baseline follows used', () => {
+  const c = capCfg();
+  const s0 = defaultState();
+  s0.tripwire = { baseline: 1000, tripped: true, from: 1000, to: 1100 };
+  const s = applyReading(s0, endpointReading({ five: { pct: 50, resetsAt: NOW + 1e6 }, seven: { pct: 50, resetsAt: NOW + 1e6 }, credits: { enabled: true, used: 1200, limit: 4000 } }), 'endpoint', c);
+  assert.deepEqual(s.tripwire, { baseline: 1200, tripped: false, from: null, to: null });
+  s.tripwire.tripped = true; // even if something set it, cap mode ignores it
+  assert.equal(decide(s, c, NOW, fmt).verdict, 'allow');
+});
+
+test('cap: 99% weekly allows (95% stop off)', () => {
+  const c = capCfg();
+  assert.equal(decide(capState({ seven: 99 }), c, NOW, fmt).verdict, 'allow');
+});
+
+test('cap: explicit threshold_five_hour 95 blocks the 5-hour window at 96%, weekly 99% still allowed', () => {
+  const c = capCfg({ threshold_five_hour: 95 });
+  const d = decide(capState({ five: 96, c }), c, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.match(d.message, /^Usage guard: 5-hour limit at 96\.0%/);
+  assert.equal(decide(capState({ five: 50, seven: 99, c }), c, NOW, fmt).verdict, 'allow');
+});
+
+test('cap: credits stale and weekly last known 98 blocks; 97.9 allows with the existing warning', () => {
+  const c = capCfg();
+  const s = capState({ seven: 98, at: NOW - 400e3 });
+  s.lastError = 'http-401';
+  const d = decide(s, c, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.message, "Usage guard: can't confirm credit spend (last seen 98.0% of the weekly limit, stop at 98%): http-401. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+  const s2 = capState({ seven: 97.9, at: NOW - 400e3 });
+  s2.lastError = 'http-401';
+  const d2 = decide(s2, c, NOW, fmt);
+  assert.equal(d2.verdict, 'allow');
+  assert.equal(d2.warn, 'Usage guard: usage data unavailable (http-401); allowing work.');
+});
+
+test('cap: token-expired with 99 allows, with 100 blocks', () => {
+  const c = capCfg();
+  const s = capState({ seven: 99, at: NOW - 400e3 });
+  s.lastError = 'token-expired';
+  assert.equal(decide(s, c, NOW, fmt).verdict, 'allow');
+  const s2 = capState({ seven: 100, at: NOW - 400e3 });
+  s2.lastError = 'token-expired';
+  const d = decide(s2, c, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.match(d.message, /stop at 100%\): token-expired/);
+});
+
+test('cap: lastKnown 99 whose window has reset does not block', () => {
+  const c = capCfg();
+  const s = capState({ seven: 99, at: NOW - 400e3, resetsAt: NOW - 1 });
+  s.lastError = 'http-401';
+  assert.equal(decide(s, c, NOW, fmt).verdict, 'allow');
+});
+
+test('cap: credits disabled, so no cap block', () => {
+  const c = capCfg();
+  assert.equal(decide(capState({ used: 9999, enabled: false }), c, NOW, fmt).verdict, 'allow');
+});
+
+// ---- Final review fixes ----
+test('F1: cap mode does not trust credits the latest endpoint reading did not carry', () => {
+  const c = capCfg();
+  let s = capState({ used: 1000 });
+  s = applyReading(s, endpointReading({ at: NOW + 31e3, five: { pct: 100, resetsAt: NOW + 1e6 }, seven: { pct: 50, resetsAt: NOW + 1e6 }, credits: null }), 'endpoint', c);
+  const d = decide(s, c, NOW + 31e3, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.match(d.message, /^Usage guard: can't confirm credit spend \(last seen 100\.0% of the 5-hour limit, stop at 98%\)/);
+});
+
+test('F3: tripwire mode warns when credit data is stale', () => {
+  const s = withEndpoint(endpointReading({ at: NOW - 400e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 10, resetsAt: NOW + 1e6 }, credits: { enabled: true, used: 1250, limit: 4000 } }));
+  s.readings.statusline = { at: NOW, five_hour: { pct: 5, resetsAt: NOW + 1e6 }, seven_day: { pct: 10, resetsAt: NOW + 1e6 } };
+  s.lastError = 'http-429';
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.verdict, 'allow');
+  assert.equal(d.warn, "Usage guard: can't read credit spend (http-429); the credit tripwire is paused. Plan limits still apply.");
+});
