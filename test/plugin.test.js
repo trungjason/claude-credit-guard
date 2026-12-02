@@ -90,7 +90,7 @@ test('the runtime copy keeps its state in its own folder', () => {
   const data = tmp();
   syncRuntime(ROOT, data, '1.0.0');
   const copy = require(path.join(data, 'lib', 'config.js'));
-  assert.equal(copy.paths({}).dir, data);
+  assert.equal(fs.realpathSync(copy.paths({}).dir), fs.realpathSync(data));
 });
 
 test('a plugin-mode hook syncs the runtime and writes state to the data folder', async () => {
