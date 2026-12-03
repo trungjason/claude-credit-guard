@@ -1,11 +1,11 @@
 {
   "name": "credit-guard",
-  "version": "0.2.0",
-  "description": "Stop Claude Code at your plan limit instead of spending usage credits.",
+  "version": "0.3.0",
+  "description": "Set your own limits on Claude Code usage: 5-hour, weekly, per-model and credits.",
   "author": { "name": "trungjason" },
   "homepage": "https://github.com/trungjason/claude-credit-guard",
   "repository": "https://github.com/trungjason/claude-credit-guard",
   "license": "MIT",
-  "keywords": ["usage-limits", "usage-credits", "extra-usage", "rate-limits", "hooks"],
+  "keywords": ["usage-limits", "usage-credits", "extra-usage", "rate-limits", "weekly-limit", "fable", "budget", "hooks"],
   "network": { "hosts": ["api.anthropic.com"] }
 }

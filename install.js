@@ -6,7 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize, hasGuardHook } = require('./lib/settings');
+const { EVENTS, guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize, hasGuardHook } = require('./lib/settings');
 const { syncRuntime, packageVersion } = require('./lib/runtime');
 
 const NAME = 'claude-credit-guard';
@@ -79,7 +79,7 @@ function install({ env = process.env, srcDir = __dirname, nowMs = Date.now() } =
   backup(loc, cur.text, nowMs, lines);
   fs.writeFileSync(loc.config, serialize(config, { indent: '  ', eol: '\n' }));
   fs.writeFileSync(loc.settings, serialize(settings, cur.fmt));
-  lines.push('Hooks: UserPromptSubmit, PreToolUse (*) and PostToolUse (*) run the guard.');
+  lines.push(`Hooks: ${EVENTS.map((e) => (e.matcher ? `${e.name} (${e.matcher})` : e.name)).join(', ')} run the guard.`);
   lines.push(config.statusline_passthrough
     ? `Status line: the guard, wrapping your existing one (${config.statusline_passthrough}).`
     : 'Status line: the guard.');

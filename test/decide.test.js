@@ -6,7 +6,7 @@ const path = require('path');
 const { DEFAULTS } = require('../lib/config');
 const { defaultState } = require('../lib/state');
 const { parseEndpoint } = require('../lib/sources');
-const { applyReading, updateTripwire, ack, effectiveWindow, needsRefresh, decide } = require('../lib/decide');
+const { applyReading, updateTripwire, ack, effectiveWindow, needsRefresh, decide, defaultView, WHERE } = require('../lib/decide');
 
 const NOW = Date.parse('2026-12-02T03:00:00Z');
 const cfg = { ...DEFAULTS, endpoint_ttl_s: 30 }; // tests were written for a 30 s endpoint TTL
@@ -300,4 +300,173 @@ test('F3: tripwire mode warns when credit data is stale', () => {
   const d = decide(s, cfg, NOW, fmt);
   assert.equal(d.verdict, 'allow');
   assert.equal(d.warn, "Usage guard: can't read credit spend (http-429); the credit tripwire is paused. Plan limits still apply.");
+});
+
+// --- 0.3.0: model meters and credit state ---
+const limitsFixture = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'endpoint-limits-sample.json'), 'utf8'));
+
+test('a model meter is read like a window', () => {
+  const s = applyReading(defaultState(), parseEndpoint(limitsFixture(), NOW), 'endpoint');
+  assert.equal(effectiveWindow(s, 'fable', cfg, NOW).pct, 20.4);
+  assert.equal(s.lastKnown.fable.pct, 20.4);
+  assert.equal(s.creditsOn, false);
+});
+
+test('creditsOn is remembered through a reading that does not say', () => {
+  let s = applyReading(defaultState(), parseEndpoint(limitsFixture(), NOW), 'endpoint');
+  const b = limitsFixture(); delete b.extra_usage;
+  s = applyReading(s, parseEndpoint(b, NOW + 1000), 'endpoint');
+  assert.equal(s.creditsOn, false);
+});
+
+test('defaultState has creditsOn and noted', () => {
+  assert.equal(defaultState().creditsOn, null);
+  assert.equal(defaultState().noted, false);
+});
+
+// --- 0.3.0: decide from lines (Task 4) ---
+const on = (s) => ({ ...s, creditsOn: true });
+const at = (five, seven) => withEndpoint(endpointReading({ five: { pct: five, resetsAt: NOW + 1e6 }, seven: { pct: seven, resetsAt: NOW + 1e6 } }));
+const withLimits = (limits) => ({ ...cfg, limits });
+
+test('WHERE names every scope', () => {
+  assert.deepEqual(WHERE, { global: 'set everywhere', project: 'set for this project', session: 'set for this session', launch: 'set at launch' });
+});
+
+test('credits off: no default stops', () => {
+  assert.equal(decide({ ...at(96, 99), creditsOn: false }, cfg, NOW, fmt).verdict, 'allow');
+});
+
+test('credits unknown: default stops, as in 0.2.0', () => {
+  const d = decide(at(96, 10), cfg, NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.equal(d.stop, 'hard');
+  assert.equal(d.message, 'Usage guard: 5-hour limit at 96.0% (stop at 95%). Resets T. Work stopped to avoid usage credits.');
+});
+
+test('a hard line the user set stops with its own message', () => {
+  const d = decide({ ...at(60.2, 10), creditsOn: false }, withLimits({ '5h': { hard: 60 } }), NOW, fmt);
+  assert.equal(d.stop, 'hard');
+  assert.equal(d.message, 'Usage guard: 5-hour limit at 60.2% (hard stop at 60%, set everywhere). Resets T. Work stopped. To change it, use the limit command.');
+});
+
+test('the unconfirmed band follows the line: 10 points below it', () => {
+  const s = { ...defaultState(), creditsOn: false, lastError: 'timeout' };
+  s.lastKnown = { ...s.lastKnown, five_hour: { pct: 52, resetsAt: NOW + 1e6, at: NOW - 9e6 } };
+  const d = decide(s, withLimits({ '5h': { hard: 60 } }), NOW, fmt);
+  assert.equal(d.verdict, 'block');
+  assert.match(d.message, /can't confirm 5-hour usage \(last seen 52\.0%, unconfirmed stop at 50%\)/);
+  s.lastKnown.five_hour = { pct: 49, resetsAt: NOW + 1e6, at: NOW - 9e6 };
+  assert.equal(decide(s, withLimits({ '5h': { hard: 60 } }), NOW, fmt).verdict, 'allow');
+});
+
+test('a default turned off stays off; the other default stays', () => {
+  const c = withLimits({ '5h': { hard: 'off' } });
+  assert.equal(decide(on(at(99, 10)), c, NOW, fmt).verdict, 'allow');
+  assert.equal(decide(on(at(10, 96)), c, NOW, fmt).verdict, 'block');
+});
+
+test('credits off by the user: no tripwire, no default stops', () => {
+  const s = on(at(99, 99)); s.tripwire = { baseline: 100, tripped: true, from: 100, to: 200 };
+  assert.equal(decide(s, withLimits({ credits: { hard: 'off' } }), NOW, fmt).verdict, 'allow');
+});
+
+test('a tripped tripwire stops with stop: credits', () => {
+  const s = on(at(10, 10)); s.tripwire = { baseline: 100, tripped: true, from: 100, to: 200 };
+  assert.equal(decide(s, cfg, NOW, fmt).stop, 'credits');
+});
+
+test('a hard line on a model meter', () => {
+  const s = applyReading(defaultState(), parseEndpoint(limitsFixture(), NOW), 'endpoint'); // fable 20.4%
+  const view = { ...defaultView(s, cfg), lines: [{ key: 'fable', kind: 'hard', value: 20, scope: 'project' }] };
+  assert.match(decide(s, cfg, NOW, fmt, view).message, /^Usage guard: Fable weekly limit at 20\.4% \(hard stop at 20%, set for this project\)/);
+});
+
+test('the lowest hard line wins when two scopes set one', () => {
+  const s = { ...at(72, 10), creditsOn: false };
+  const view = { ...defaultView(s, cfg), lines: [
+    { key: 'five_hour', kind: 'hard', value: 90, scope: 'global' }, { key: 'five_hour', kind: 'hard', value: 70, scope: 'project' }] };
+  assert.match(decide(s, cfg, NOW, fmt, view).message, /hard stop at 70%, set for this project/);
+});
+
+test('defaultView: global and default lines, empty budgets and passes', () => {
+  const v = defaultView(defaultState(), withLimits({ fable: { ask: 50 } }));
+  assert.deepEqual(v.lines.map((l) => `${l.key} ${l.kind} ${l.value} ${l.scope}`), ['five_hour hard 95 default', 'seven_day hard 95 default', 'fable ask 50 global']);
+  assert.deepEqual(v.budgets, { five_hour: null, seven_day: null });
+  assert.deepEqual(v.passes, {});
+  assert.deepEqual(v.unknownModelLines, []);
+});
+
+test('needsRefresh follows a user hard line past its reset', () => {
+  const s = { ...withEndpoint(endpointReading({ at: NOW - 10e3, five: { pct: 70, resetsAt: NOW - 1 }, seven: { pct: 10, resetsAt: NOW + 1e6 } })), creditsOn: false };
+  assert.equal(needsRefresh(s, cfg, NOW), false);
+  assert.equal(needsRefresh(s, withLimits({ '5h': { hard: 60 } }), NOW), true);
+});
+
+test('credits budget with credits off on the account: no blind-spend stop', () => {
+  const s = { ...defaultState(), creditsOn: false, lastError: 'http-401' };
+  s.lastKnown = { ...s.lastKnown, seven_day: { pct: 99, resetsAt: NOW + 1e6, at: NOW - 9e6 } };
+  assert.equal(decide(s, withLimits({ credits: { hard: 35 } }), NOW, fmt).verdict, 'allow');
+});
+
+// --- 0.3.0: ask lines (Task 5) ---
+const ask = (key, value, scope = 'global') => ({ key, kind: 'ask', value, scope });
+const viewOf = (s, lines, passes = {}) => ({ ...defaultView(s, cfg), lines, passes });
+const off = (s) => ({ ...s, creditsOn: false });
+
+test('an ask line stops with stop: ask and lists what was reached', () => {
+  const s = off(at(80.4, 10));
+  const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80, 'project'), ask('five_hour', 90)]));
+  assert.equal(d.stop, 'ask');
+  assert.equal(d.verdict, 'block');
+  assert.deepEqual(d.reached, [{ key: 'five_hour', value: 80, resetsAt: NOW + 1e6 }]);
+  assert.equal(d.message, 'Usage guard: 5-hour limit at 80.4% (your limit: 80%, set for this project). Resets T. Work stopped.');
+});
+
+test('a passed line is skipped; a higher one still stops', () => {
+  const pass = { five_hour: { upTo: 80, budget: false, resetsAt: NOW + 1e6 } };
+  let s = off(at(85, 10));
+  assert.equal(decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80), ask('five_hour', 90)], pass)).verdict, 'allow');
+  s = off(at(91, 10));
+  assert.deepEqual(decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80), ask('five_hour', 90)], pass)).reached.map((r) => r.value), [90]);
+});
+
+test('a hard line is never passed', () => {
+  const s = off(at(85, 10));
+  const view = viewOf(s, [{ key: 'five_hour', kind: 'hard', value: 80, scope: 'global' }], { five_hour: { upTo: 100, budget: false, resetsAt: NOW + 1e6 } });
+  assert.equal(decide(s, cfg, NOW, fmt, view).stop, 'hard');
+});
+
+test('a hard stop comes before an ask stop', () => {
+  const s = off(at(85, 10));
+  const view = viewOf(s, [ask('five_hour', 50), { key: 'five_hour', kind: 'hard', value: 80, scope: 'global' }]);
+  assert.equal(decide(s, cfg, NOW, fmt, view).stop, 'hard');
+});
+
+test('a pass survives reset-time jitter and ends with a new window (Review Focus 5)', () => {
+  const pass = { five_hour: { upTo: 80, budget: false, resetsAt: NOW + 1e6 } };
+  const jitter = off(withEndpoint(endpointReading({ five: { pct: 85, resetsAt: NOW + 1e6 + 200000 }, seven: { pct: 10, resetsAt: NOW + 9e8 } })));
+  assert.equal(decide(jitter, cfg, NOW, fmt, viewOf(jitter, [ask('five_hour', 80)], pass)).verdict, 'allow');
+  const next = off(withEndpoint(endpointReading({ five: { pct: 85, resetsAt: NOW + 1e6 + 18000e3 }, seven: { pct: 10, resetsAt: NOW + 9e8 } })));
+  assert.equal(decide(next, cfg, NOW, fmt, viewOf(next, [ask('five_hour', 80)], pass)).stop, 'ask');
+});
+
+test('an ask line never stops on missing data', () => {
+  const s = off(defaultState()); s.lastError = 'timeout'; s.lastKnown.five_hour = { pct: 99, resetsAt: NOW + 1e6, at: NOW - 9e6 };
+  const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80)]));
+  assert.equal(d.verdict, 'allow');
+  assert.match(d.warn, /usage data unavailable/);
+});
+
+test('an unreadable model meter with an ask line joins the warning', () => {
+  const s = off(at(10, 10));
+  const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('fable', 50)]));
+  assert.equal(d.verdict, 'allow');
+  assert.match(d.warn, /usage data unavailable/);
+});
+
+test('ask lines on two meters are both listed', () => {
+  const s = off(applyReading(defaultState(), parseEndpoint(limitsFixture(), NOW), 'endpoint')); // 5h 12.3, fable 20.4
+  const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 10), ask('fable', 20)]));
+  assert.deepEqual(d.reached.map((r) => r.key).sort(), ['fable', 'five_hour']);
 });

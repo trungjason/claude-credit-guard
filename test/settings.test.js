@@ -20,12 +20,14 @@ const ORIGINALS = {
   },
 };
 
-test('fresh install adds three groups and statusLine', () => {
+test('fresh install adds five groups and statusLine', () => {
   const { settings, config } = planInstall({}, cmds, {});
   assert.deepEqual(settings.hooks, {
     UserPromptSubmit: [{ hooks: [guardHook] }],
     PreToolUse: [{ matcher: '*', hooks: [guardHook] }],
     PostToolUse: [{ matcher: '*', hooks: [guardHook] }],
+    SessionStart: [{ hooks: [guardHook] }],
+    PostModelSwitch: [{ hooks: [guardHook] }],
   });
   assert.deepEqual(settings.statusLine, { type: 'command', command: cmds.statusline });
   assert.equal(config.statusline_passthrough, undefined);
@@ -93,4 +95,14 @@ test('F5: reinstall after the user changed the status line keeps the newer one',
   const second = planInstall(changed, cmds, first.config);
   assert.equal(second.config.statusline_passthrough, 'newer');
   assert.deepEqual(planUninstall(second.settings, cmds, second.config).statusLine, { type: 'command', command: 'newer' });
+});
+
+test('a second install over 0.2.0 hooks adds only the two new events', () => {
+  const { guardCommands, planInstall, EVENTS } = require('../lib/settings');
+  const cmds = guardCommands('/x/claude-credit-guard');
+  const group = (matcher) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: cmds.hook, timeout: 10 }] });
+  const old = { hooks: { UserPromptSubmit: [group(null)], PreToolUse: [group('*')], PostToolUse: [group('*')] } };
+  const { settings } = planInstall(old, cmds, {});
+  assert.deepEqual(Object.keys(settings.hooks).sort(), ['PostModelSwitch', 'PostToolUse', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']);
+  for (const e of EVENTS) assert.equal(settings.hooks[e.name].length, 1, e.name);
 });

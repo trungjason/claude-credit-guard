@@ -1,0 +1,96 @@
+# Reference
+
+[Back to the README](../README.md)
+
+## Meters
+
+| Meter | Words | Number |
+|---|---|---|
+| 5-hour limit | `5h` (also `5-hour`) | Percent, above 0 and at most 100 (`80` or `80%`). `+N` for one session's budget. |
+| Weekly limit | `week` (also `weekly`, `wk`, `7d`) | Percent, or `+N` for one session's budget. |
+| A model's weekly limit | its name, for example `fable` | Percent. Only meters your account reports are accepted. |
+| Usage credits | `credits` | Dollars a month (`35` or `$35`). `0` means stop at the first cent (the tripwire). Everywhere only, always hard. |
+
+`off` removes a limit. On a credits-on account, `limit 5h off --hard` and `limit week off --hard` turn the default 95% stops off, and `limit credits off` turns credit protection off.
+
+## Scopes
+
+| Scope | Set with | Stored in |
+|---|---|---|
+| Everywhere | `limit …` | `config.json` in the guard's data folder |
+| This project | `limit … --project` | `<project>/.claude/credit-guard.json` |
+| This session | `limit … --session` (in a terminal, `--session <session-id>`) | `state.json`, under the session |
+| At launch | `USAGE_GUARD_LIMIT` | Not stored: read on every call |
+
+Limits never override each other: every one that applies is checked.
+
+## Commands
+
+In Claude Code type `/credit-guard:<command>`. In a terminal run `node <install dir>/usage-guard.js <command>`.
+
+| Command | What it does |
+|---|---|
+| `limit <meter> <number\|off> [--hard] [--project \| --session [id]]` | Sets or removes a limit. |
+| `limits` | Lists each meter, its usage, every limit that applies here and where it was set, and any problems in the files. |
+| `continue` | Uses the rest after an ask stop, in this session. In a terminal: `continue <session-id>` or `continue --all`. |
+| `setup` | Guided setup (Claude Code only). |
+| `status` | Everything the guard sees, as JSON: windows, `models`, `creditsOn`, `lines`, credits, the decision and the last error. |
+| `statusline on\|off` | Adds or removes the status line (plugin only; the manual install sets it up itself). |
+| `ack` | Resumes after a credit-tripwire stop, using the current spend as the new baseline. |
+
+`<install dir>` is where the guard keeps its settings and state:
+
+- **Plugin:** `~/.claude/plugins/data/credit-guard-trungjason`.
+- **Manual install:** `~/.claude/claude-credit-guard`.
+
+With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. Stop messages print the exact command, so you can copy it from there.
+
+## Files
+
+**`config.json`** (in the install dir):
+
+```json
+{ "limits": { "5h": { "ask": 80, "hard": 95 }, "fable": { "ask": 50 }, "credits": { "hard": 35 } } }
+```
+
+**`<project>/.claude/credit-guard.json`:** the same `limits` shape, without `credits` and without `"off"`. Commit it to share a limit with a team, or git-ignore it. A broken file is ignored with one warning naming it.
+
+**`state.json`:** the guard's own state (readings, sessions, passes). Don't edit it.
+
+## Settings in `config.json`
+
+Use the `limit` command for limits. The other keys are rarely needed:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `limits` | none | Limits set everywhere, as above. |
+| `unconfirmed_margin` | 10 | When usage can't be confirmed, a hard limit stops if usage was last seen this many points below it, or closer. |
+| `credit_cap_margin_usd` | 0.5 | How far below a credit budget to stop, in dollars. One reply can overshoot. |
+| `credit_unknown_block_pct` | 98 | With a credit budget set, stop at this % of a plan limit when the spend can't be read. |
+| `endpoint_ttl_s` | 60 | How often to ask the usage address, at most, in seconds. |
+| `statusline_ttl_s` | 60 | How long a status line reading counts as fresh, in seconds. |
+| `stale_s` | 300 | Readings older than this, in seconds, count as missing. |
+| `timeout_ms` | 3000 | How long to wait for the usage address. |
+| `lock_stale_ms` | 5000 | When a leftover lock file counts as abandoned. |
+| `statusline_passthrough` | none | Your own status line command, which the guard's status line shows next to its own. Set by `statusline on`. |
+| `statusline_passthrough_timeout_ms` | 1000 | How long to wait for your own status line command. |
+
+**Settings from 0.2.0** still work and are read as limits when `limits` doesn't set the same thing:
+
+- `threshold_five_hour` and `threshold_seven_day` become hard limits on `5h` and `week`;
+- `credit_cap_usd` becomes the `credits` limit;
+- `near_limit_fail_closed` becomes `unconfirmed_margin` (95 minus its value).
+
+The first `limit` command rewrites the file in the new shape and removes those keys.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `USAGE_GUARD_OFF=1` | Switches the guard off for that session. Typed commands still work. |
+| `USAGE_GUARD_LIMIT` | Limits for this session, set at launch, with the command's words: `USAGE_GUARD_LIMIT="5h 80, fable 50 --hard"`. Resume without it to drop them. |
+| `USAGE_GUARD_SESSION_5H` | From 0.2.0: `USAGE_GUARD_SESSION_5H=25` means `5h +25` for this session. |
+| `USAGE_GUARD_SESSION_WEEK` | From 0.2.0: the same for the weekly limit. |
+| `USAGE_GUARD_TZ` | Time zone for messages, for example `Europe/Berlin`. |
+| `USAGE_GUARD_DIR` | Data folder override, for tests. |
+| `USAGE_GUARD_CREDENTIALS` | Credentials file override, for tests. |
