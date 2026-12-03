@@ -1,12 +1,12 @@
 {
   "name": "trungjason",
   "owner": { "name": "trungjason" },
-  "description": "Claude Code guard that stops work at your plan limit instead of spending usage credits.",
+  "description": "Claude Code guard: set your own limits on usage (5-hour, weekly, per-model and credits).",
   "plugins": [
     {
       "name": "credit-guard",
       "source": "./",
-      "description": "Stop Claude Code at your plan limit instead of spending usage credits."
+      "description": "Set your own limits on Claude Code usage: 5-hour, weekly, per-model and credits."
     }
   ]
 }

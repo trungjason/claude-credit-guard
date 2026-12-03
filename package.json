@@ -1,7 +1,7 @@
 {
   "name": "claude-credit-guard",
-  "version": "0.2.0",
-  "description": "Stop Claude Code at your plan limit instead of spending usage credits.",
+  "version": "0.3.0",
+  "description": "Set your own limits on Claude Code usage: 5-hour, weekly, per-model and credits.",
   "license": "MIT",
   "engines": {
     "node": ">=20"

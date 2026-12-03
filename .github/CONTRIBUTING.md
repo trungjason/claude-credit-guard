@@ -33,12 +33,12 @@ claude plugin validate .
 
 | Path | What it is |
 |---|---|
-| `usage-guard.js` | Entry point: `hook`, `statusline`, `status` and `ack` modes. |
-| `lib/` | Decision logic (`decide.js`, pure), data sources, state, settings edits, the plugin runtime copy. |
+| `usage-guard.js` | Entry point: `hook`, `statusline`, `status`, `limit`, `limits`, `continue` and `ack` modes. |
+| `lib/` | Decision logic (`decide.js`, pure), limits and scopes (`limits.js`, `project.js`), commands (`commands.js`), data sources, session state, settings edits, the plugin runtime copy. |
 | `install.js` | Manual install and uninstall, and the plugin status-line setup. |
 | `.claude-plugin/`, `hooks/`, `skills/` | The Claude Code plugin. |
 | `test/` | `node:test` tests. They never touch the network (`test/helpers/no-network.js`). |
-| `docs/superpowers/` | Design documents behind the main decisions. |
+| `docs/` | User pages (`how-it-works.md`, `reference.md`, `manual-install.md`); `docs/superpowers/` holds the design documents behind the main decisions. |
 
 ## Rules for changes
 

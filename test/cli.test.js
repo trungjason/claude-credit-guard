@@ -321,3 +321,210 @@ test('F3: statusline marks stale credits', async () => {
 test('F3: endpoint default TTL is 60 s', () => {
   assert.equal(require('../lib/config').DEFAULTS.endpoint_ttl_s, 60);
 });
+
+// --- 0.3.0: commands from the command line (Task 8) ---
+test('limit, limits and continue run from the command line', async () => {
+  const { env } = setup();
+  let r = await main(['limit', '5h', '80'], { env, nowMs: NOW, fetchImpl: fakeFetch(fixture), platform: 'linux', cwd: os.tmpdir() });
+  assert.equal(r.exitCode, 0);
+  assert.match(r.stdout, /^Usage guard: 5-hour limit set: ask at 80% \(everywhere\)/);
+  r = await main(['limits'], { env, nowMs: NOW, fetchImpl: fakeFetch(fixture), platform: 'linux', cwd: os.tmpdir() });
+  assert.match(r.stdout, /ask at 80% \(everywhere\)/);
+  r = await main(['continue'], { env, nowMs: NOW, platform: 'linux' });
+  assert.equal(r.exitCode, 1); // needs a session id or --all
+  r = await main(['continue', '--all'], { env, nowMs: NOW, platform: 'linux' });
+  assert.equal(r.exitCode, 0);
+  r = await main(['limit', '5h'], { env, nowMs: NOW, fetchImpl: fakeFetch(fixture), platform: 'linux' });
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /Example: /);
+});
+
+// --- 0.3.0: hook and status line wiring (Task 9) ---
+const limitsBody = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'endpoint-limits-sample.json'), 'utf8'));
+function setup9() {
+  const s = setup();
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-proj-'));
+  return { ...s, projectDir, f: fakeFetch(limitsBody) };
+}
+const typed = (line, session = 's1', cwd) => JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, prompt: line, ...(cwd ? { cwd } : {}) });
+const evIn = (event, session, extra = {}) => JSON.stringify({ hook_event_name: event, session_id: session, ...extra });
+const json = (r) => JSON.parse(r.stdout);
+// Allowed: no output, or only a note or warning (never a block).
+const allowed = (r) => r.stdout === '' || Object.keys(json(r)).join() === 'systemMessage';
+const fable = { id: 'claude-fable-5-2', display_name: 'Fable 5.2' };
+const sonnet = { id: 'claude-sonnet-5-5', display_name: 'Sonnet 5.5' };
+const writeGlobal = (dir, limits) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ endpoint_ttl_s: 30, limits }));
+const writeTranscript = (dir, model) => {
+  const f = path.join(dir, `t-${model}.jsonl`);
+  fs.writeFileSync(f, JSON.stringify({ type: 'assistant', message: { model } }) + '\n');
+  return f;
+};
+
+test('a typed limit is answered by the hook and never sent', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f }));
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /^Usage guard: 5-hour limit set: ask at 10% \(everywhere\)/);
+});
+
+test('an ask stop tells you how to continue, and continue lets this session through', async () => {
+  const { env, f, dir } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f });
+  let r = await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f });
+  assert.match(json(r).stopReason, /your limit: 10%, set everywhere\).*continue s1 in a terminal/);
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pdata-'));
+  const penv = { ...env, CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..'), CLAUDE_PLUGIN_DATA: data };
+  r = await run('hook', { env: penv, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f });
+  assert.match(json(r).stopReason, /type \/credit-guard:continue \(in a terminal: node ".*" continue s1\)/);
+  r = await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f });
+  assert.match(json(r).reason, /continuing past the 5-hour limit \(10%\)/);
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stdout, '');
+  assert.notEqual((await run('hook', { env, stdin: hookIn('PreToolUse', 's2'), fetchImpl: f })).stdout, ''); // another session stays stopped
+  assert.ok(fs.existsSync(dir));
+});
+
+test('typed commands work while a hard stop is in force (Review Focus 2 and 4)', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+  let r = await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f });
+  assert.match(json(r).reason, /hard stop/);
+  r = await run('hook', { env, stdin: typed('/credit-guard:limit 5h 50 --hard'), fetchImpl: f });
+  assert.match(json(r).reason, /hard stop at 50%/);
+  r = await run('hook', { env, stdin: typed('/credit-guard:limits'), fetchImpl: f });
+  // both hard lines are global: 50 replaced 10 in the same slot
+  assert.match(json(r).reason, /hard stop at 50% \(everywhere\)/);
+  assert.doesNotMatch(json(r).reason, /hard stop at 10%/);
+});
+
+test('a hard line set and then raised: work goes on', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 50 --hard'), fetchImpl: f });
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).stdout, '');
+});
+
+test('a bad typed command gets its reason and is not sent', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit 5h lots'), fetchImpl: f }));
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /Example: /);
+});
+
+test('typed commands are answered even with USAGE_GUARD_OFF=1', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env: { ...env, USAGE_GUARD_OFF: '1' }, stdin: typed('/credit-guard:limits'), fetchImpl: f }));
+  assert.equal(out.decision, 'block');
+});
+
+test('a project line applies only in its project', async () => {
+  const { env, f, projectDir } = setup9();
+  fs.mkdirSync(path.join(projectDir, '.claude'));
+  fs.writeFileSync(path.join(projectDir, '.claude', 'credit-guard.json'), '{"limits": {"5h": {"ask": 10}}}');
+  const r = await run('hook', { env, stdin: evIn('PreToolUse', 's1', { cwd: projectDir }), fetchImpl: f });
+  assert.match(json(r).stopReason, /set for this project/);
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-other-'));
+  assert.ok(allowed(await run('hook', { env, stdin: evIn('PreToolUse', 's2', { cwd: other }), fetchImpl: f })));
+});
+
+test('a launch line applies to that session only and is not stored', async () => {
+  const { env, f, dir } = setup9();
+  const r = await run('hook', { env: { ...env, USAGE_GUARD_LIMIT: '5h 10' }, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f });
+  assert.match(json(r).stopReason, /set at launch/);
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  assert.equal(st.sessions.s1.limits, undefined);
+  assert.ok(allowed(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })));
+});
+
+test('a Fable line stops a Fable session, not a Sonnet one', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { fable: { ask: 20 } });
+  assert.equal((await run('hook', { env, stdin: evIn('SessionStart', 's1', { model: fable }), fetchImpl: f })).stdout, '');
+  await run('hook', { env, stdin: evIn('SessionStart', 's2', { model: sonnet }), fetchImpl: f });
+  const r = await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f });
+  assert.match(json(r).stopReason, /Fable weekly limit at 20\.4%.*\/model/);
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's2'), fetchImpl: f })).stdout, '');
+});
+
+test('PostModelSwitch away from Fable lifts the stop', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { fable: { ask: 20 } });
+  await run('hook', { env, stdin: evIn('SessionStart', 's1', { model: fable }), fetchImpl: f });
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+  await run('hook', { env, stdin: evIn('PostModelSwitch', 's1', { model: sonnet }), nowMs: NOW + 1, fetchImpl: f });
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), nowMs: NOW + 2, fetchImpl: f })).stdout, '');
+});
+
+test('unknown model: the first prompt passes, the transcript decides at the first tool call', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { fable: { ask: 20 } });
+  const empty = path.join(dir, 'empty.jsonl'); fs.writeFileSync(empty, '');
+  const r0 = await run('hook', { env, stdin: evIn('UserPromptSubmit', 's3', { transcript_path: empty }), fetchImpl: f });
+  assert.equal(r0.stdout === '' || !!json(r0).systemMessage, true);
+  const r = await run('hook', { env, stdin: evIn('PreToolUse', 's3', { transcript_path: writeTranscript(dir, 'claude-fable-5-2') }), fetchImpl: f });
+  assert.match(json(r).stopReason, /Fable weekly/);
+  assert.equal((await run('hook', { env, stdin: evIn('PreToolUse', 's5', { transcript_path: writeTranscript(dir, 'claude-sonnet-5-5') }), fetchImpl: f })).stdout, '');
+});
+
+test('unknown model and no transcript: allowed, with one warning', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { fable: { ask: 20 } });
+  const r = await run('hook', { env, stdin: hookIn('PreToolUse', 's4'), fetchImpl: f });
+  assert.match(json(r).systemMessage, /can't tell which model.*Fable weekly limit isn't applied/);
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's4'), nowMs: NOW + 1, fetchImpl: f })).stdout, '');
+});
+
+test('a broken project file warns once and does not stop work (Review Focus 1)', async () => {
+  const { env, f, projectDir } = setup9();
+  fs.mkdirSync(path.join(projectDir, '.claude'));
+  fs.writeFileSync(path.join(projectDir, '.claude', 'credit-guard.json'), '{');
+  const r = await run('hook', { env, stdin: evIn('PreToolUse', 's1', { cwd: projectDir }), fetchImpl: f });
+  assert.match(json(r).systemMessage, /credit-guard\.json/);
+  assert.equal((await run('hook', { env, stdin: evIn('PreToolUse', 's1', { cwd: projectDir }), nowMs: NOW + 1, fetchImpl: f })).stdout, '');
+});
+
+test('first-run note: once, only with credits off and nothing set', async () => {
+  const { env, f } = setup9();
+  const r = await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f });
+  assert.equal(json(r).systemMessage, 'Usage guard: installed, but no limits are set for this account. Run /credit-guard:setup to set one.');
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's2'), nowMs: NOW + 1, fetchImpl: f })).stdout, '');
+  const old = setup();
+  assert.equal((await run('hook', { env: old.env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: fakeFetch(fixture) })).stdout, '');
+});
+
+test('SessionStart and PostModelSwitch never block', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { '5h': { hard: 10 } });
+  assert.equal((await run('hook', { env, stdin: evIn('SessionStart', 's1', { model: fable }), fetchImpl: f })).stdout, '');
+  assert.equal((await run('hook', { env, stdin: evIn('PostModelSwitch', 's1', { model: sonnet }), fetchImpl: f })).stdout, '');
+});
+
+test('status line text', async () => {
+  const { env, f, dir, projectDir } = setup9();
+  writeGlobal(dir, { '5h': { ask: 80 } });
+  fs.mkdirSync(path.join(projectDir, '.claude'));
+  fs.writeFileSync(path.join(projectDir, '.claude', 'credit-guard.json'), '{"limits": {"fable": {"ask": 50}}}');
+  const input = { session_id: 's1', model: fable, workspace: { project_dir: projectDir, current_dir: projectDir } };
+  let r = await run('statusline', { env, stdin: JSON.stringify(input), fetchImpl: f });
+  assert.equal(r.stdout, '5h 12%/80 · wk 34% · fable 20%/50');
+  r = await run('statusline', { env, stdin: JSON.stringify({ ...input, model: sonnet }), nowMs: NOW + 1, fetchImpl: f });
+  assert.equal(r.stdout, '5h 12%/80 · wk 34%');
+  const old = setup();
+  r = await run('statusline', { env: old.env, stdin: '{}', fetchImpl: fakeFetch(fixture) });
+  assert.equal(r.stdout, '5h 12% · wk 34% · credits $12.50/$40.00');
+  writeGlobal(dir, { '5h': { ask: 10 } });
+  r = await run('statusline', { env, stdin: JSON.stringify(input), nowMs: NOW + 2, fetchImpl: f });
+  assert.ok(r.stdout.startsWith('⏸ PAUSED · 5h 12%/10'), r.stdout);
+  writeGlobal(dir, { '5h': { hard: 10 } });
+  r = await run('statusline', { env, stdin: JSON.stringify(input), nowMs: NOW + 3, fetchImpl: f });
+  assert.ok(r.stdout.startsWith('⛔ STOPPED · 5h 12%/10'), r.stdout);
+});
+
+test('status JSON carries models, creditsOn and lines', async () => {
+  const { env, f, dir } = setup9();
+  writeGlobal(dir, { fable: { ask: 50 } });
+  const s = JSON.parse((await run('status', { env, fetchImpl: f })).stdout);
+  assert.equal(s.models.fable.pct, 20.4);
+  assert.equal(s.creditsOn, false);
+  assert.deepEqual(s.lines, [{ key: 'fable', kind: 'ask', value: 50, scope: 'global' }]);
+});

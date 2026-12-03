@@ -1,0 +1,78 @@
+# How the guard works
+
+[Back to the README](../README.md)
+
+## When it runs
+
+Claude Code runs the guard at these points:
+
+- before your prompt is sent (`UserPromptSubmit`);
+- before and after each tool call (`PreToolUse`, `PostToolUse`), subagents included;
+- when a session starts and when you switch model (`SessionStart`, `PostModelSwitch`), only to note which model the session uses. These never block.
+
+When a limit is reached, the guard blocks the prompt or tool call and ends the turn. The message says which limit was reached, where it was set and when it resets.
+
+## Where the numbers come from
+
+The guard reads usage from two places and uses the higher figure:
+
+- **The status line.** Claude Code passes its `rate_limits` data (5-hour and weekly) to the status line command, with the session's model and project folder.
+- **Anthropic's usage address.** `GET https://api.anthropic.com/api/oauth/usage`, the same data the `/usage` command shows. It also reports per-model weekly limits (for example Fable) and usage credits. The guard calls it at most once a minute, using the login token Claude Code already keeps. If Anthropic rate-limits it (HTTP 429), it waits longer each time, up to 5 minutes. On macOS the token comes from the Keychain.
+
+The usage address is undocumented and may change. The guard reads its newer `limits` list first and falls back to the older `five_hour` and `seven_day` keys.
+
+All sessions on the machine share one state file, so they share one view of your account. Anthropic reports usage for the whole account, so other sessions' use counts toward every limit.
+
+## The login token
+
+The token is only ever sent to `api.anthropic.com`. It is never printed, logged, stored or refreshed. The plugin declares that one host in its manifest.
+
+## How limits combine
+
+Every limit that applies is checked, and none overrides another. The first one usage reaches stops the work.
+
+- Limits come from four places: everywhere (`config.json`), the project (`.claude/credit-guard.json`), the session (set with `--session`), and the launch environment (`USAGE_GUARD_LIMIT`).
+- A project or session limit can add an earlier stop. It can never lift a stop set elsewhere. So a file in a cloned repo can only make the guard stricter, and the stop message names where the limit came from.
+- Each meter can have an ask limit and a hard limit in each place.
+
+## Continue
+
+`/credit-guard:continue` lets one session past the ask limits it has reached, until that meter resets. A higher ask limit still stops later. Hard limits and credit stops are never passed. A new window is detected when the reset time moves by more than 5 minutes.
+
+Only a person can continue. The guard's own hook acts on the typed line. Run from Claude Code's own shell tool, the terminal `continue` refuses.
+
+## Which model a session uses
+
+A model limit (for example `fable 50`) applies only when the guard knows the session runs on that model. It learns the model from the `SessionStart` and `PostModelSwitch` hooks and from the status line, newest first. When nothing is recorded and a model limit is at its stop, it reads the model from the last reply in the session's transcript.
+
+If the model is still unknown, the limit isn't applied, and the guard warns once per session.
+
+## When usage can't be read
+
+- **Hard limits** stop when the last known figure was within 10 points of the limit (`unconfirmed_margin`), because the guard can't confirm you're still under. If the login token is missing or expired, they stop only at the limit itself: a stopped session never refreshes the token, so stopping earlier could lock you out for days.
+- **Ask limits** let work continue and warn once per session. They are for pacing, so a data gap must not stop work.
+- **Model limits** depend on the usage address alone. While it is down, they don't stop.
+- **Credits.** If the credit spend can't be read, the tripwire pauses and the guard warns. With a credit budget set, it stops near the plan limit (98%, or 100% with a token problem) rather than spend blind.
+
+## Defaults
+
+With nothing set:
+
+- **Credits on** (or not known yet): hard stops at 95% of the 5-hour and weekly limits, and a tripwire that stops at once if a credit is spent. To carry on after a tripwire stop, run the `ack` command the message prints.
+- **Credits off:** no stops. The first prompt shows a note pointing to `/credit-guard:setup`.
+
+A credit budget above $0, or `limit credits off`, drops the two default 95% stops. `limit 5h off --hard` drops one of them.
+
+## What it can't do
+
+- **Interrupt a reply in progress.** A plain-text reply has no tool calls, so the guard can't step in, and one turn can go past a limit.
+- **Guard claude.ai** on the web, desktop or phone, or Claude Code on your other computers. It only sees Claude Code on this machine.
+- **Change your org's billing settings.**
+
+## Known limitations
+
+- **Idle windows can show old numbers.** An idle Claude Code window can redraw its status line with outdated figures. The guard takes the higher of its two sources, so this can only make it stop early, for up to a minute.
+- **Missing reset times.** When the usage address returns no reset time, a stop message leaves the time out or says "can't confirm".
+- **Old readings count when nothing newer exists.** A reading up to 5 minutes old is still used.
+- **Unknown model.** With the model unknown, a reply that makes no tool calls gets past a model limit. A subagent on a different model is judged by its parent session's model.
+- **Session budgets count the whole account.** `limit 5h +25 --session` stops that session once the account's usage has risen 25 points since it started, so other sessions' use counts too.

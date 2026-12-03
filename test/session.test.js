@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { DEFAULTS } = require('../lib/config');
 const { defaultState } = require('../lib/state');
 const { applyReading } = require('../lib/decide');
-const { parseSessionCaps, updateSession, sessionVerdict, sessionSummary, MAX_SESSIONS } = require('../lib/session');
+const { parseSessionCaps, updateSession, sessionVerdict, sessionSummary, MAX_SESSIONS, recordModel, modelOf, modelFromHook, recordStop, applyContinue, passesOf } = require('../lib/session');
 
 const NOW = Date.parse('2026-12-02T03:00:00Z');
 const R = NOW + 3 * 3600e3;
@@ -50,7 +50,9 @@ test('blocks at exactly the cap, allows just under', () => {
   s = updateSession(reading(s, 45), 's1', caps25, cfg, NOW);
   assert.deepEqual(sessionVerdict(s, 's1', caps25, cfg, NOW, fmt), {
     verdict: 'block',
-    message: "Usage guard: this session's 5-hour budget is used up (25.0 of 25 points since it started). Resets T. Work stopped. To continue without the cap, resume without USAGE_GUARD_SESSION_5H.",
+    stop: 'ask',
+    budgets: [{ key: 'five_hour', resetsAt: R }],
+    message: "Usage guard: this session's 5-hour budget is used up (25.0 of 25 points since it started). Resets T. Work stopped.",
   });
 });
 
@@ -104,4 +106,69 @@ test('sessionSummary reports used points or not-started', () => {
   s = reading(s, 38);
   assert.deepEqual(sessionSummary(s, 's1', caps25, cfg, NOW), { five_hour: { used: 18, cap: 25 }, seven_day: null });
   assert.deepEqual(sessionSummary(s, 's9', caps25, cfg, NOW), { five_hour: 'not-started', seven_day: null });
+});
+
+// --- 0.3.0: stops and continue (Task 5) ---
+test('recordStop then applyContinue turns the stop into passes', () => {
+  const s = recordStop(defaultState(), 's1', { reached: [{ key: 'five_hour', value: 80, resetsAt: 5 }, { key: 'five_hour', value: 85, resetsAt: 5 }], budgets: [{ key: 'seven_day', resetsAt: 9 }] }, NOW);
+  assert.deepEqual(s.sessions.s1.stopped.at, NOW);
+  assert.equal(s.sessions.s1.lastSeenAt, NOW);
+  const r = applyContinue(s, 's1', NOW);
+  assert.deepEqual(r.state.sessions.s1.passes, {
+    five_hour: { upTo: 85, budget: false, resetsAt: 5 },
+    seven_day: { upTo: null, budget: true, resetsAt: 9 } });
+  assert.equal(r.state.sessions.s1.stopped, undefined);
+  assert.deepEqual(r.passed, [{ key: 'five_hour', value: 85, budget: false }, { key: 'seven_day', value: null, budget: true }]);
+  assert.deepEqual(passesOf(r.state, 's1'), r.state.sessions.s1.passes);
+});
+
+test('applyContinue with nothing stopped changes nothing', () => {
+  const s = defaultState();
+  assert.deepEqual(applyContinue(s, 's1', NOW), { state: s, passed: [] });
+});
+
+test('a continue covers only its own session', () => {
+  let s = recordStop(defaultState(), 's1', { reached: [{ key: 'five_hour', value: 80, resetsAt: 5 }], budgets: [] }, NOW);
+  s = applyContinue(s, 's1', NOW).state;
+  assert.deepEqual(passesOf(s, 's2'), {});
+  assert.deepEqual(passesOf(s, null), {});
+});
+
+test('a passed budget does not stop until the window resets', () => {
+  let s = updateSession(reading(defaultState(), 40), 's1', caps25, cfg, NOW);
+  s = reading(s, 66);
+  const v = sessionVerdict(s, 's1', caps25, cfg, NOW, fmt);
+  assert.equal(v.verdict, 'block');
+  assert.equal(v.stop, 'ask');
+  assert.deepEqual(v.budgets, [{ key: 'five_hour', resetsAt: R }]);
+  s = applyContinue(recordStop(s, 's1', { reached: [], budgets: v.budgets }, NOW), 's1', NOW).state;
+  assert.equal(sessionVerdict(s, 's1', caps25, cfg, NOW, fmt).verdict, 'allow');
+  // A new window: the baseline moves and the pass ends.
+  const R2 = R + 5 * 3600e3;
+  s = updateSession(reading(s, 5, R2, NOW + 1), 's1', caps25, cfg, NOW + 1);
+  s = reading(s, 30, R2, NOW + 2);
+  assert.equal(sessionVerdict(s, 's1', caps25, cfg, NOW + 2, fmt).verdict, 'block');
+});
+
+// --- 0.3.0: the session's model (Task 7) ---
+test('recordModel keeps the newest record', () => {
+  let s = recordModel(defaultState(), 's1', { id: 'claude-fable-5-2', name: 'Fable 5.2' }, NOW);
+  assert.equal(s.sessions.s1.lastSeenAt, NOW);
+  s = recordModel(s, 's1', { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' }, NOW - 1000);
+  assert.deepEqual(modelOf(s, 's1'), { id: 'claude-fable-5-2', name: 'Fable 5.2' });
+  s = recordModel(s, 's1', { id: 'claude-sonnet-5-5', name: null }, NOW + 1000);
+  assert.deepEqual(modelOf(s, 's1'), { id: 'claude-sonnet-5-5', name: null });
+  assert.equal(modelOf(s, 's2'), null);
+  assert.equal(modelOf(s, null), null);
+});
+
+test('modelFromHook reads both events and tolerates a missing model', () => {
+  assert.deepEqual(modelFromHook({ hook_event_name: 'SessionStart', model: 'claude-fable-5-2' }), { id: 'claude-fable-5-2', name: null });
+  assert.deepEqual(modelFromHook({ hook_event_name: 'SessionStart', model: { id: 'claude-fable-5-2', display_name: 'Fable 5.2' } }), { id: 'claude-fable-5-2', name: 'Fable 5.2' });
+  assert.deepEqual(modelFromHook({ hook_event_name: 'PostModelSwitch', to_model: 'claude-sonnet-5-5', from_model: 'claude-fable-5-2' }), { id: 'claude-sonnet-5-5', name: null });
+  assert.deepEqual(modelFromHook({ hook_event_name: 'PostModelSwitch', model: { id: 'claude-sonnet-5-5' } }), { id: 'claude-sonnet-5-5', name: null });
+  assert.equal(modelFromHook({ hook_event_name: 'SessionStart' }), null);
+  assert.equal(modelFromHook({ hook_event_name: 'SessionStart', model: '' }), null);
+  assert.equal(modelFromHook({ hook_event_name: 'UserPromptSubmit', model: 'claude-fable-5-2' }), null);
+  assert.equal(modelFromHook(null), null);
 });

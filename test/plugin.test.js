@@ -107,3 +107,16 @@ test('a plugin-mode hook syncs the runtime and writes state to the data folder',
   assert.equal(fs.readFileSync(path.join(data, '.runtime-version'), 'utf8'), readJson('package.json').version);
   assert.ok(fs.existsSync(path.join(data, 'state.json')));
 });
+
+test('the command skills exist, are user-invoked where they change things, and call the stable copy', () => {
+  const skill = (n) => fs.readFileSync(path.join(ROOT, 'skills', n, 'SKILL.md'), 'utf8');
+  for (const n of ['limit', 'limits', 'continue', 'setup']) assert.match(skill(n), new RegExp(`^---\\r?\\n[\\s\\S]*name: ${n}\\r?\\n`), n);
+  for (const n of ['limit', 'continue']) assert.match(skill(n), /disable-model-invocation: true/, n);
+  assert.match(skill('limit'), /node "\$\{CLAUDE_PLUGIN_DATA\}\/usage-guard\.js" limit \$ARGUMENTS/);
+  assert.match(skill('limits'), /node "\$\{CLAUDE_PLUGIN_DATA\}\/usage-guard\.js" limits/);
+  assert.equal(/usage-guard\.js" continue/.test(skill('continue').split('---')[2].replace(/`[^`]*`/g, '')), false); // shown as text only, never as a command to run
+  assert.equal(/allowed-tools/.test(skill('continue')), false);
+  assert.match(skill('setup'), /usage-guard\.js" limits/);
+  assert.equal(skill('setup').includes('--session'), false);
+  assert.match(skill('status'), /\/credit-guard:limits/);
+});

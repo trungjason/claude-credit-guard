@@ -3,6 +3,32 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-03
+
+> **Read before updating.** Claude Code 2.1.251 or newer is needed. On an account with usage credits **off** and no thresholds in `config.json` (most Pro, Max and Ultra accounts), the default 95% stops are gone: they protected nothing there, because Anthropic stops such an account at 100% anyway. Set a limit with `/credit-guard:setup`.
+
+### Added
+
+- **Limits you set with a command,** for every plan: `/credit-guard:limit 5h 80`, `limit week 90`, `limit fable 50`, `limit credits 35`. The same words work in a terminal.
+- **Per-model weekly limits,** such as Fable, read from Anthropic's usage report. A model limit applies only while a session runs on that model.
+- **Scopes:** everywhere, `--project` (stored in the repo's `.claude/credit-guard.json`, which can be shared with a team) and `--session`. Limits never override each other.
+- **Ask limits and `/credit-guard:continue`.** A limit stops and asks by default; typing `/credit-guard:continue` uses the rest in that session until the limit resets. `--hard` limits can't be continued.
+- `/credit-guard:limits` lists every meter, its usage and every limit with where it was set.
+- `/credit-guard:setup`: a guided setup in a few questions.
+- `USAGE_GUARD_LIMIT="5h 80, fable 50"` sets limits for one run at launch.
+- The guard notes each session's model from the new `SessionStart` and `PostModelSwitch` hooks, the status line and the transcript.
+- The status line shows your nearest limit (`5h 41%/80`), model meters that have a limit, and marks an ask stop with `⏸ PAUSED`.
+- `status` JSON gains `models`, `creditsOn` and `lines`.
+- A one-time note on the first prompt when nothing is set and credits are off.
+
+### Changed
+
+- **Defaults follow the account.** With credits on (or not known yet) the guard behaves as in 0.2.0: 95% stops and the credit tripwire. With credits off it does nothing until a limit is set.
+- `config.json` keeps limits under a `limits` key. 0.2.0 settings (`threshold_five_hour`, `threshold_seven_day`, `credit_cap_usd`, `near_limit_fail_closed`) still work and are rewritten in the new shape by the first `limit` command.
+- The "can't confirm usage" stop now sits 10 points below each hard limit (`unconfirmed_margin`), instead of at a fixed 85%.
+- A session budget (`USAGE_GUARD_SESSION_5H`, or `limit 5h +25 --session`) is an ask stop: `continue` passes it for the current window.
+- The README is shorter. Details moved to `docs/how-it-works.md`, `docs/reference.md` and `docs/manual-install.md`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
@@ -25,5 +51,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - First release: hooks that stop Claude Code at 95% of the 5-hour or weekly limit, a credit tripwire, a monthly credit cap, per-session caps, a status line, and `node install.js` install and uninstall.
 
+[0.3.0]: https://github.com/trungjason/claude-credit-guard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/trungjason/claude-credit-guard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/trungjason/claude-credit-guard/releases/tag/v0.1.0

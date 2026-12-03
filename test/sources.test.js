@@ -141,3 +141,65 @@ test('F3: fetchUsage reports Retry-After on 429', async () => {
   const f = async () => ({ status: 429, headers: { get: (h) => (h.toLowerCase() === 'retry-after' ? '120' : null) }, text: async () => '' });
   assert.deepEqual(await fetchUsage({ endpoint: 'x', token: 't', timeoutMs: 1000, fetchImpl: f }), { error: 'http-429', retryAfterS: 120 });
 });
+
+// --- 0.3.0: the limits list, model meters, credit state ---
+const { parseStatuslineMeta } = require('../lib/sources');
+const limits = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'endpoint-limits-sample.json'), 'utf8'));
+
+test('limits list: three meters, credits off', () => {
+  const r = parseEndpoint(limits(), NOW);
+  assert.deepEqual(r.five_hour, { pct: 12.3, resetsAt: Date.parse('2026-12-03T07:00:00Z') });
+  assert.equal(r.seven_day.pct, 33.7);
+  assert.deepEqual(r.models.fable, { pct: 20.4, resetsAt: Date.parse('2026-12-07T09:00:00Z'), name: 'Fable' });
+  assert.equal(r.credits, null);
+  assert.equal(r.creditsOn, false);
+});
+
+test('the limits list wins over the old keys', () => {
+  const b = limits(); b.five_hour.utilization_precise = 99;
+  assert.equal(parseEndpoint(b, NOW).five_hour.pct, 12.3);
+});
+
+test('old keys are used when the limits list is missing or unusable', () => {
+  for (const bad of [undefined, null, 'x', [{ kind: 'session' }]]) {
+    const b = limits(); b.limits = bad;
+    assert.equal(parseEndpoint(b, NOW).five_hour.pct, 12.3);
+  }
+});
+
+test('the 0.2.0 fixture: no models, credits on', () => {
+  const r = parseEndpoint(fixture(), NOW);
+  assert.deepEqual(r.models, {});
+  assert.equal(r.creditsOn, true);
+});
+
+test('creditsOn is null when the report does not say', () => {
+  const b = limits(); delete b.extra_usage;
+  assert.equal(parseEndpoint(b, NOW).creditsOn, null);
+});
+
+test('seven_day_sonnet fills the sonnet meter when the list has none', () => {
+  const b = limits(); b.seven_day_sonnet = { utilization: 40, resets_at: '2026-12-07T09:00:00+00:00' };
+  assert.equal(parseEndpoint(b, NOW).models.sonnet.pct, 40);
+});
+
+test('two limits with the same model key: the higher percent is kept (Review Focus 3)', () => {
+  const b = limits();
+  b.limits.push({ ...b.limits[2], percent_precise: 61, scope: { model: { id: null, display_name: 'Fable 5.2' } } });
+  assert.equal(parseEndpoint(b, NOW).models.fable.pct, 61);
+});
+
+test('a percent over 100 is clamped; an entry without a number is skipped', () => {
+  const b = limits(); b.limits[2].percent_precise = 140; b.limits[1].percent_precise = 'x'; b.limits[1].percent = null;
+  const r = parseEndpoint(b, NOW);
+  assert.equal(r.models.fable.pct, 100);
+  assert.equal(r.seven_day.pct, 33.7); // falls back to the old key
+});
+
+test('status line meta', () => {
+  const m = parseStatuslineMeta({ session_id: 's1', model: { id: 'claude-fable-5-2', display_name: 'Fable 5.2' }, workspace: { project_dir: '/p', current_dir: '/p/sub' } });
+  assert.deepEqual(m, { sessionId: 's1', model: { id: 'claude-fable-5-2', name: 'Fable 5.2' }, projectDir: '/p' });
+  assert.deepEqual(parseStatuslineMeta({ workspace: { current_dir: '/q' } }).projectDir, '/q');
+  assert.deepEqual(parseStatuslineMeta({}), { sessionId: null, model: null, projectDir: null });
+  assert.deepEqual(parseStatuslineMeta(null), { sessionId: null, model: null, projectDir: null });
+});
