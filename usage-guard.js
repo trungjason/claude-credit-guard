@@ -34,7 +34,7 @@ async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, t
     state = readState(p.state); // another session may have refreshed meanwhile
     if (!force && (!needsRefresh(state, cfg, nowMs) || throttled())) return state;
     state = { ...state, lastAttemptAt: nowMs };
-    const t = readToken(p.credentials, nowMs, tokenOpts);
+    const t = readToken(p.credentials, nowMs, { service: p.keychainService, ...tokenOpts });
     if (t.error) {
       state.lastError = t.error;
     } else {

@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+
+- **Several Claude Code profiles on one machine** (`CLAUDE_CONFIG_DIR`). On macOS the guard read the default profile's login from the Keychain, so another profile's limits were checked against the wrong account. It now asks for the profile's own Keychain entry, named the way Claude Code names it.
+- A terminal command run without `CLAUDE_CONFIG_DIR` (`limits`, `continue`, `status`) now reads the login of the profile the guard is installed in, not `~/.claude`.
+- Before the guard has read your plan (a fresh install, or the usage address refusing calls), `limits` and `/credit-guard:setup` showed the credits-on defaults with no explanation. The credits row now says the plan isn't known yet and that these defaults apply until it is.
+
 ## [0.3.0] - 2026-12-03
 
 > **Read before updating.** Claude Code 2.1.251 or newer is needed. On an account with usage credits **off** and no thresholds in `config.json` (most Pro, Max and Ultra accounts), the default 95% stops are gone: they protected nothing there, because Anthropic stops such an account at 100% anyway. Set a limit with `/credit-guard:setup`.

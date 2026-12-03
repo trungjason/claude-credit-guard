@@ -14,6 +14,8 @@ Help the user set their usage limits in a few questions. Keep every message shor
 
    If the file doesn't exist yet, the guard hasn't run a hook in this session. Say so, ask the user to send any prompt first, and stop.
 
+   If the credits row says "not known yet", the guard hasn't read the plan yet, so the default rows are only temporary. Say so in one line. Then ask about credits only if the user says their seat has usage credits.
+
 2. **Ask two to four questions, each with choices.** Use the meters the output lists. Ask only what you need:
 
    - **What to protect against.** For example: "A long job eating my 5-hour limit", "Using too much of my week", "Using too much Fable" (only if a Fable row is listed), "Spending usage credits" (only if a credits row is listed).
