@@ -27,6 +27,8 @@ All sessions on the machine share one state file, so they share one view of your
 
 The token is only ever sent to `api.anthropic.com`. It is never printed, logged, stored or refreshed. The plugin declares that one host in its manifest.
 
+**Several profiles.** If you run more than one Claude Code profile (`CLAUDE_CONFIG_DIR`), install the guard in each profile that should have one. Each install reads its own profile's login, from that folder's `.credentials.json` or, on macOS, from that profile's own Keychain entry. It does so even when you run its commands from a terminal without `CLAUDE_CONFIG_DIR` set.
+
 ## How limits combine
 
 Every limit that applies is checked, and none overrides another. The first one usage reaches stops the work.

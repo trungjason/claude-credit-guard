@@ -1,6 +1,6 @@
 {
   "name": "credit-guard",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Set your own limits on Claude Code usage: 5-hour, weekly, per-model and credits.",
   "author": { "name": "trungjason" },
   "homepage": "https://github.com/trungjason/claude-credit-guard",

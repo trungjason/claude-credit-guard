@@ -183,3 +183,15 @@ test('continue --all covers every stopped session and no other', () => {
 test('continueCommand ends with continue and the id', () => {
   assert.match(continueCommand({}, 'abc'), /usage-guard\.js" continue abc$/);
 });
+
+test('runLimits says when credits are not known yet, and that the defaults apply until then', () => {
+  const s = readState(); s.creditsOn = null; save(s);
+  const t = runLimits(reload(ctx)).text;
+  assert.match(t, /hard stop at 95% \(default\)/);
+  assert.match(t, /credits\s+not known yet/);
+  assert.match(t, /until the usage address answers/);
+  const off = readState(); off.creditsOn = false; save(off);
+  assert.doesNotMatch(runLimits(reload(ctx)).text, /not known yet/);
+  const on = readState(); on.creditsOn = true; save(on);
+  assert.doesNotMatch(runLimits(reload(ctx)).text, /not known yet/);
+});
