@@ -120,3 +120,50 @@ test('the command skills exist, are user-invoked where they change things, and c
   assert.equal(skill('setup').includes('--session'), false);
   assert.match(skill('status'), /\/credit-guard:limits/);
 });
+
+// --- 0.4.0: versions ---
+const { compareVersions } = require('../lib/runtime');
+
+test('compareVersions compares numerically, part by part', () => {
+  assert.equal(compareVersions('0.4.0', '0.3.1'), 1);
+  assert.equal(compareVersions('0.3.10', '0.3.9'), 1);
+  assert.equal(compareVersions('0.4.0', '0.4.0'), 0);
+  assert.equal(compareVersions('x', '0.0.1'), -1);
+  assert.equal(compareVersions('0.3.1', undefined), 1);
+});
+
+test('syncRuntime never downgrades the runtime copy', () => {
+  const data = tmp();
+  assert.equal(syncRuntime(ROOT, data, '0.5.0'), true);
+  assert.equal(syncRuntime(ROOT, data, '0.4.0'), false);
+  assert.equal(fs.readFileSync(path.join(data, '.runtime-version'), 'utf8'), '0.5.0');
+  assert.equal(syncRuntime(ROOT, data, '0.6.0'), true);
+});
+
+test('the runtime copy runs without package.json (it reads its version marker)', () => {
+  const { spawnSync } = require('child_process');
+  const data = tmp();
+  syncRuntime(ROOT, data, '0.4.0');
+  assert.equal(fs.existsSync(path.join(data, 'package.json')), false);
+  const r = spawnSync(process.execPath, ['--require', path.join(__dirname, 'helpers', 'no-network.js'), path.join(data, 'usage-guard.js'), 'statusline'],
+    { input: '{}', encoding: 'utf8', env: { ...process.env, USAGE_GUARD_DIR: data, USAGE_GUARD_CREDENTIALS: path.join(data, 'none.json'), CLAUDE_PLUGIN_ROOT: '', CLAUDE_PLUGIN_DATA: '' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout + r.stderr, /ENOENT|error/i);
+});
+
+test('the off and on skills exist, are user-only and run nothing', () => {
+  for (const n of ['off', 'on']) {
+    const t = fs.readFileSync(path.join(ROOT, 'skills', n, 'SKILL.md'), 'utf8');
+    assert.match(t, new RegExp(`^name: ${n}$`, 'm'));
+    assert.match(t, /^disable-model-invocation: true$/m);
+    assert.match(t, /Don't run any command/);
+    assert.match(t, /\/reload-plugins/);
+  }
+});
+
+test('review I4: an ack skill exists so /credit-guard:ack is a known command', () => {
+  const t = fs.readFileSync(path.join(ROOT, 'skills', 'ack', 'SKILL.md'), 'utf8');
+  assert.match(t, /^name: ack$/m);
+  assert.match(t, /^disable-model-invocation: true$/m);
+  assert.match(t, /Don't run any command/);
+});

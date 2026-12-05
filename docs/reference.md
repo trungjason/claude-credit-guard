@@ -32,11 +32,13 @@ In Claude Code type `/credit-guard:<command>`. In a terminal run `node <install 
 |---|---|
 | `limit <meter> <number\|off> [--hard] [--project \| --session [id]]` | Sets or removes a limit. |
 | `limits` | Lists each meter, its usage, every limit that applies here and where it was set, and any problems in the files. |
-| `continue` | Uses the rest after an ask stop, in this session. In a terminal: `continue <session-id>` or `continue --all`. |
+| `continue` | Uses the rest after an ask stop or a default 95% stop, in this session. In a terminal: `continue <session-id>` or `continue --all`. |
+| `off [--all]` | Switches the guard off in this session (`--all`: in every session) until `on`. In a terminal: `off <session-id>` or `off --all`; refused from Claude Code's own shell tool. |
+| `on [--all]` | Switches the guard back on. In a terminal: `on <session-id>` or `on --all`. |
 | `setup` | Guided setup (Claude Code only). |
 | `status` | Everything the guard sees, as JSON: windows, `models`, `creditsOn`, `lines`, credits, the decision and the last error. |
 | `statusline on\|off` | Adds or removes the status line (plugin only; the manual install sets it up itself). |
-| `ack` | Resumes after a credit-tripwire stop, using the current spend as the new baseline. |
+| `ack` | Resumes after a credit-tripwire stop, using the current spend as the new baseline. Can be typed as `/credit-guard:ack`. |
 
 `<install dir>` is where the guard keeps its settings and state:
 
@@ -55,7 +57,7 @@ With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. Stop message
 
 **`<project>/.claude/credit-guard.json`:** the same `limits` shape, without `credits` and without `"off"`. Commit it to share a limit with a team, or git-ignore it. A broken file is ignored with one warning naming it.
 
-**`state.json`:** the guard's own state (readings, sessions, passes). Don't edit it.
+**`state.json`:** the guard's own state (readings, sessions, passes). Don't edit it. Two fields you may see: `paused` (`all` is set while `off --all` is in force; a session's own pause is under `sessions.<id>.paused`) and `newestVersion` (the newest guard version any session has run; an older session's stop message then says to type `/reload-plugins`).
 
 ## Settings in `config.json`
 
@@ -87,7 +89,7 @@ The first `limit` command rewrites the file in the new shape and removes those k
 
 | Variable | Meaning |
 |---|---|
-| `USAGE_GUARD_OFF=1` | Switches the guard off for that session. Typed commands still work. |
+| `USAGE_GUARD_OFF=1` | Switches the guard off for that session from launch. Typed commands still work. Inside a running session, `/credit-guard:off` does the same. |
 | `USAGE_GUARD_LIMIT` | Limits for this session, set at launch, with the command's words: `USAGE_GUARD_LIMIT="5h 80, fable 50 --hard"`. Resume without it to drop them. |
 | `USAGE_GUARD_SESSION_5H` | From 0.2.0: `USAGE_GUARD_SESSION_5H=25` means `5h +25` for this session. |
 | `USAGE_GUARD_SESSION_WEEK` | From 0.2.0: the same for the weekly limit. |

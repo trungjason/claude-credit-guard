@@ -3,6 +3,26 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-05
+
+> **After updating, type `/reload-plugins` in every session that was open during the update.** A session keeps the guard version it started with, and older versions don't know the new commands.
+
+### Added
+
+- **`/credit-guard:off` and `/credit-guard:on`.** Switch the guard off in this session, whatever stopped it, until you switch it back on. `--all` does the same in every session. The hook answers them itself, so they work while work is stopped and use no usage. The status line shows `guard off`. From a terminal: `off <session-id>`, `off --all`, `on …`; `off` is refused from Claude Code's own shell tool.
+- **`/credit-guard:ack`** can be typed in Claude Code after a tripwire stop.
+- **Every stop message says what to type to go on:** continue, off, ack, or the `limit` command that changes the limit.
+- A session running an older guard version than one already installed says so in its stop message and asks for `/reload-plugins`.
+
+### Changed
+
+- `/credit-guard:continue` now also passes the built-in 95% stops (credits on), for the session and until that meter resets. Limits you set with `--hard`, credit stops and "can't confirm usage" stops still can't be continued.
+- Stop messages no longer suggest restarting with `USAGE_GUARD_OFF=1`; `/credit-guard:off` replaces it.
+
+### Fixed
+
+- A session still running an older version no longer overwrites a newer copy of the guard in the plugin data folder (the copy the status line and terminal commands run).
+
 ## [0.3.1] - 2026-12-03
 
 ### Fixed

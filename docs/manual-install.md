@@ -38,7 +38,14 @@ The stop message prints the exact command to continue, for example:
 node ~/.claude/claude-credit-guard/usage-guard.js continue <session-id>
 ```
 
-Run it in your own terminal. `continue --all` covers every stopped session. Hard and credit stops can't be continued; change the limit or wait for the reset.
+Run it in your own terminal. `continue --all` covers every stopped session. It also passes the default 95% stops. Hard and credit stops can't be continued; the stop message prints the command that changes the limit, or `ack` after a tripwire stop.
+
+To switch the guard off whatever stopped it, run `off <session-id>` (or `off --all`), and `on <session-id>` (or `on --all`) to switch it back on:
+
+```sh
+node ~/.claude/claude-credit-guard/usage-guard.js off --all
+node ~/.claude/claude-credit-guard/usage-guard.js on --all
+```
 
 ## Updating
 

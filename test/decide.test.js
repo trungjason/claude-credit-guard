@@ -58,7 +58,7 @@ test('reading taken after its reset time still high: unconfirmed block (spec ste
   assert.deepEqual(effectiveWindow(s, 'seven_day', cfg, NOW), { status: 'known', pct: 97, resetsAt: NOW - 1, at: NOW });
   const d = decide(s, cfg, NOW, fmt);
   assert.equal(d.verdict, 'block');
-  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 97.0%, unconfirmed stop at 85%): reset-pending. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 97.0%, unconfirmed stop at 85%): reset-pending. Work stopped.");
 });
 
 test('old high reading from before a reset that has passed: allow with warning (Review Focus 3)', () => {
@@ -75,7 +75,7 @@ test('stale data near limit blocks', () => {
   assert.deepEqual(effectiveWindow(s, 'seven_day', cfg, NOW), { status: 'unknown' });
   const d = decide(s, cfg, NOW, fmt);
   assert.equal(d.verdict, 'block');
-  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 88.0%, unconfirmed stop at 85%): http-401. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+  assert.equal(d.message, "Usage guard: can't confirm weekly usage (last seen 88.0%, unconfirmed stop at 85%): http-401. Work stopped.");
 });
 
 test('stale data far from limit warns', () => {
@@ -107,7 +107,7 @@ test('tripwire sequence', () => {
   s.tripwire = tw;
   const d = decide(s, cfg, NOW, fmt);
   assert.equal(d.verdict, 'block');
-  assert.equal(d.message, `Usage guard: usage credits rose from $12.50 to $12.58. Work stopped. Run "${require('../lib/decide').ackCommand()}" to resume.`);
+  assert.equal(d.message, 'Usage guard: usage credits rose from $12.50 to $12.58. Work stopped.'); // 0.4.0: the way out is added by the hook
 
   tw = updateTripwire(tw, c(100));
   assert.equal(tw.tripped, true);
@@ -251,7 +251,7 @@ test('cap: credits stale and weekly last known 98 blocks; 97.9 allows with the e
   s.lastError = 'http-401';
   const d = decide(s, c, NOW, fmt);
   assert.equal(d.verdict, 'block');
-  assert.equal(d.message, "Usage guard: can't confirm credit spend (last seen 98.0% of the weekly limit, stop at 98%): http-401. Work stopped. To override, start Claude Code with USAGE_GUARD_OFF=1.");
+  assert.equal(d.message, "Usage guard: can't confirm credit spend (last seen 98.0% of the weekly limit, stop at 98%): http-401. Work stopped.");
   const s2 = capState({ seven: 97.9, at: NOW - 400e3 });
   s2.lastError = 'http-401';
   const d2 = decide(s2, c, NOW, fmt);
@@ -340,14 +340,14 @@ test('credits off: no default stops', () => {
 test('credits unknown: default stops, as in 0.2.0', () => {
   const d = decide(at(96, 10), cfg, NOW, fmt);
   assert.equal(d.verdict, 'block');
-  assert.equal(d.stop, 'hard');
+  assert.equal(d.stop, 'default'); // 0.4.0: a default stop can be continued
   assert.equal(d.message, 'Usage guard: 5-hour limit at 96.0% (stop at 95%). Resets T. Work stopped to avoid usage credits.');
 });
 
 test('a hard line the user set stops with its own message', () => {
   const d = decide({ ...at(60.2, 10), creditsOn: false }, withLimits({ '5h': { hard: 60 } }), NOW, fmt);
   assert.equal(d.stop, 'hard');
-  assert.equal(d.message, 'Usage guard: 5-hour limit at 60.2% (hard stop at 60%, set everywhere). Resets T. Work stopped. To change it, use the limit command.');
+  assert.equal(d.message, 'Usage guard: 5-hour limit at 60.2% (hard stop at 60%, set everywhere). Resets T. Work stopped.'); // 0.4.0: the way out is added by the hook
 });
 
 test('the unconfirmed band follows the line: 10 points below it', () => {
@@ -469,4 +469,61 @@ test('ask lines on two meters are both listed', () => {
   const s = off(applyReading(defaultState(), parseEndpoint(limitsFixture(), NOW), 'endpoint')); // 5h 12.3, fable 20.4
   const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 10), ask('fable', 20)]));
   assert.deepEqual(d.reached.map((r) => r.key).sort(), ['fable', 'five_hour']);
+});
+
+// --- 0.4.0: continue passes the default 95% stops; every stop carries a cause ---
+const R95 = NOW + 1e6;
+const dpass = (resetsAt = R95) => ({ seven_day: { upTo: null, budget: false, default: true, resetsAt } });
+
+test('a default stop carries stop:"default", cause:"line" and reached', () => {
+  const s = on(at(10, 96));
+  const d = decide(s, cfg, NOW, fmt);
+  assert.equal(d.stop, 'default');
+  assert.equal(d.cause, 'line');
+  assert.deepEqual(d.line, { key: 'seven_day', value: 95, scope: 'default' });
+  assert.deepEqual(d.reached, [{ key: 'seven_day', value: 95, resetsAt: R95, default: true }]);
+});
+
+test('a default pass lets the default line through', () => {
+  const s = on(at(10, 96));
+  assert.equal(decide(s, cfg, NOW, fmt, { ...defaultView(s, cfg), passes: dpass() }).verdict, 'allow');
+});
+
+test('a default pass does not cover a user hard line at 95', () => {
+  const s = on(at(10, 96));
+  const c = withLimits({ week: { hard: 95 } });
+  const d = decide(s, c, NOW, fmt, { ...defaultView(s, c), passes: dpass() });
+  assert.equal(d.stop, 'hard');
+  assert.equal(d.cause, 'line');
+});
+
+test('a default pass from the last window does not apply (Review Focus 5)', () => {
+  const s = on(at(10, 96));
+  const d = decide(s, cfg, NOW, fmt, { ...defaultView(s, cfg), passes: dpass(R95 - 7 * 86400e3) });
+  assert.equal(d.stop, 'default');
+});
+
+test('the unconfirmed band is not passed', () => {
+  const s = on({ ...defaultState(), lastError: 'timeout' });
+  s.lastKnown = { ...s.lastKnown, seven_day: { pct: 90, resetsAt: R95, at: NOW - 9e6 } };
+  const d = decide(s, withLimits({ week: { hard: 95 } }), NOW, fmt, { ...defaultView(s, withLimits({ week: { hard: 95 } })), passes: dpass() });
+  assert.equal(d.stop, 'hard');
+  assert.equal(d.cause, 'unconfirmed');
+  assert.match(d.message, /Work stopped\.$/);
+});
+
+test('credit verdicts carry their cause', () => {
+  const tw = on(at(10, 10)); tw.tripwire = { baseline: 100, tripped: true, from: 100, to: 200 };
+  assert.equal(decide(tw, cfg, NOW, fmt).cause, 'tripwire');
+  assert.equal(decide(capState({ used: 3450 }), capCfg(), NOW, fmt).cause, 'budget');
+  const blind = capState({ seven: 98, at: NOW - 9e6 }); blind.lastError = 'http-401';
+  blind.lastKnown = { ...blind.lastKnown, seven_day: { pct: 98, resetsAt: NOW + 1e6, at: NOW - 9e6 } };
+  const d = decide(blind, capCfg(), NOW, fmt);
+  assert.equal(d.stop, 'credits');
+  assert.equal(d.cause, 'unconfirmed');
+});
+
+test('an ask stop carries cause:"ask"', () => {
+  const s = off(at(80.4, 10));
+  assert.equal(decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80)])).cause, 'ask');
 });

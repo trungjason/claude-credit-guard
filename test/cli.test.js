@@ -375,7 +375,7 @@ test('an ask stop tells you how to continue, and continue lets this session thro
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pdata-'));
   const penv = { ...env, CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..'), CLAUDE_PLUGIN_DATA: data };
   r = await run('hook', { env: penv, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f });
-  assert.match(json(r).stopReason, /type \/credit-guard:continue \(in a terminal: node ".*" continue s1\)/);
+  assert.match(json(r).stopReason, /Type \/credit-guard:continue to use the rest in this session, or \/credit-guard:off to pause the guard\. \(In a terminal: node ".*" continue s1\.\)/);
   r = await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f });
   assert.match(json(r).reason, /continuing past the 5-hour limit \(10%\)/);
   assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stdout, '');
@@ -527,4 +527,190 @@ test('status JSON carries models, creditsOn and lines', async () => {
   assert.equal(s.models.fable.pct, 20.4);
   assert.equal(s.creditsOn, false);
   assert.deepEqual(s.lines, [{ key: 'fable', kind: 'ask', value: 50, scope: 'global' }]);
+});
+
+// --- 0.4.0: off and on in the hook, the status line and the terminal ---
+test('off lets a stopped session through, on stops it again', async () => {
+  const { env, f, dir } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+  const off = json(await run('hook', { env, stdin: typed('/credit-guard:off'), fetchImpl: f }));
+  assert.equal(off.decision, 'block');
+  assert.match(off.reason, /^Usage guard: off in this session/);
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stdout, '');
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).stdout, '');
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's2'), fetchImpl: f })).stopReason); // Review Focus 2
+  await run('hook', { env, stdin: typed('/credit-guard:on'), fetchImpl: f });
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+  const log = fs.readFileSync(path.join(dir, 'usage-guard.log'), 'utf8');
+  assert.match(log, /COMMAND off/);
+  assert.match(log, /COMMAND on/);
+});
+
+test('off --all covers a session that started later, with one reminder', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  await run('hook', { env, stdin: typed('/credit-guard:off --all'), fetchImpl: f });
+  const first = json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's9'), fetchImpl: f }));
+  assert.deepEqual(Object.keys(first), ['systemMessage']);
+  assert.match(first.systemMessage, /^Usage guard is off everywhere since .*\. \/credit-guard:on --all turns it back on\.$/);
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's9'), fetchImpl: f })).stdout, '');
+});
+
+test('status line shows the pause', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  await run('hook', { env, stdin: typed('/credit-guard:off'), fetchImpl: f });
+  let r = await run('statusline', { env, stdin: JSON.stringify({ session_id: 's1' }), fetchImpl: f });
+  assert.ok(r.stdout.startsWith('guard off · 5h'), r.stdout);
+  await run('hook', { env, stdin: typed('/credit-guard:off --all'), fetchImpl: f });
+  r = await run('statusline', { env, stdin: JSON.stringify({ session_id: 's2' }), fetchImpl: f });
+  assert.ok(r.stdout.startsWith('guard off (all) · 5h'), r.stdout);
+});
+
+test('off and on from a terminal', async () => {
+  const { env } = setup9();
+  const t = (argv, e = env) => main(argv, { env: e, nowMs: NOW, platform: 'linux' });
+  assert.equal((await t(['off', 's1'])).exitCode, 0);
+  assert.equal((await t(['off'])).exitCode, 1);
+  assert.equal((await t(['off', '--all'], { ...env, CLAUDECODE: '1' })).exitCode, 1);
+  assert.equal((await t(['on', '--all'])).exitCode, 0);
+});
+
+test('continue passes the default 95% stop and says the tripwire still applies', async () => {
+  const { env } = setup();
+  const f = fakeFetch(at96);
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+  const r = json(await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f }));
+  assert.match(r.reason, /continuing past the default weekly stop \(95%\) in this session until it resets .* The credit tripwire still stops at the first cent spent\./);
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stdout, '');
+});
+
+// --- 0.4.0: every stop names its way out ---
+const reasonOf = (r) => { const o = json(r); return o.stopReason || o.reason; };
+const asPlugin = (env) => ({ ...env, CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..'), CLAUDE_PLUGIN_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pdata-')) });
+
+test('way out: an ask stop', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f });
+  assert.match(reasonOf(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })), /run node ".*" continue s1 in a terminal\. To pause the guard, run node ".*" off s1\.$/);
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pdata-'));
+  const penv = { ...env, CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..'), CLAUDE_PLUGIN_DATA: data };
+  assert.match(reasonOf(await run('hook', { env: penv, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })), /Type \/credit-guard:continue to use the rest in this session, or \/credit-guard:off to pause the guard\. \(In a terminal: node ".*" continue s1\.\)$/);
+});
+
+test('way out: a hard line the user set', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  assert.match(reasonOf(await run('hook', { env: asPlugin(env), stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })), / To change it, type \/credit-guard:limit 5h off --hard \(or a higher number\)\. Or type \/credit-guard:off\.$/);
+});
+
+test('way out: the credit tripwire, and a typed ack clears it without a model call', async () => {
+  const { env } = setup();
+  let used = 1250;
+  const f = fakeFetch(() => { const b = fixture(); b.extra_usage.used_credits = used; return b; });
+  await run('hook', { env, stdin: hookIn('PreToolUse'), fetchImpl: f });
+  used = 1268;
+  const stop = reasonOf(await run('hook', { env: asPlugin(env), stdin: hookIn('UserPromptSubmit'), nowMs: NOW + 31e3, fetchImpl: f }));
+  assert.match(stop, /Work stopped\. Check your spend, then type \/credit-guard:ack \(in a terminal: node ".*" ack\)\. Or type \/credit-guard:off\.$/);
+  const ackOut = json(await run('hook', { env, stdin: typed('/credit-guard:ack'), nowMs: NOW + 32e3, fetchImpl: f }));
+  assert.equal(ackOut.decision, 'block');
+  assert.match(ackOut.reason, /tripwire cleared/);
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit'), nowMs: NOW + 33e3, fetchImpl: f })).stdout, '');
+});
+
+test('way out: a credit budget', async () => {
+  const { env, dir } = setup();
+  withCap(dir, 10);
+  assert.match(reasonOf(await run('hook', { env: asPlugin(env), stdin: hookIn('PreToolUse'), fetchImpl: fakeFetch(fixture) })), / To raise it, type \/credit-guard:limit credits <dollars>\. Or type \/credit-guard:off\.$/);
+});
+
+test('way out: usage that cannot be confirmed', async () => {
+  const { env } = setup();
+  let fail = false;
+  const f = fakeFetch(() => { if (fail) return 500; const b = fixture(); b.seven_day.utilization_precise = 90; return b; });
+  await run('hook', { env, stdin: hookIn('PreToolUse'), fetchImpl: f });
+  fail = true;
+  const r = reasonOf(await run('hook', { env: asPlugin(env), stdin: hookIn('PreToolUse'), nowMs: NOW + 400e3, fetchImpl: f }));
+  assert.match(r, /can't confirm weekly usage.* It clears when usage can be read again\. To pause the guard, type \/credit-guard:off\.$/);
+});
+
+// --- 0.4.0: version awareness ---
+const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
+
+test('an older hook says to reload, and does not lower newestVersion', async () => {
+  const { env, f, dir } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f });
+  const sf = path.join(dir, 'state.json');
+  fs.writeFileSync(sf, JSON.stringify({ ...JSON.parse(fs.readFileSync(sf, 'utf8')), newestVersion: '9.9.9' }));
+  const r = reasonOf(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f }));
+  assert.ok(r.endsWith(` This session runs credit-guard ${PKG}, but 9.9.9 is installed: type /reload-plugins first.`), r);
+  assert.equal(JSON.parse(fs.readFileSync(sf, 'utf8')).newestVersion, '9.9.9');
+});
+
+test('a hook records its version when it is newer', async () => {
+  const { env, dir } = setup();
+  await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: fakeFetch(fixture) });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).newestVersion, PKG);
+});
+
+// --- 0.4.0 final review fixes ---
+test('review C1: continue past an ask line and then the default stop on one meter does not loop', async () => {
+  const { env, dir } = setup();
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ endpoint_ttl_s: 30, limits: { week: { ask: 90 } } }));
+  let pct = 91;
+  const f = fakeFetch(() => { const b = fixture(); b.seven_day.utilization_precise = pct; return b; });
+  assert.ok(json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).reason);
+  await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f });
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).stdout, '');
+  pct = 96;
+  const t = NOW + 31e3;
+  assert.match(json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), nowMs: t, fetchImpl: f })).reason, /stop at 95%/);
+  await run('hook', { env, stdin: typed('/credit-guard:continue'), nowMs: t, fetchImpl: f });
+  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), nowMs: t, fetchImpl: f })).stdout, '');
+  assert.equal((await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), nowMs: t + 1, fetchImpl: f })).stdout, '');
+});
+
+test('review I1: a typed continue at a stop it cannot pass names the way out', async () => {
+  const { env } = setup();
+  let used = 1250;
+  const f = fakeFetch(() => { const b = fixture(); b.extra_usage.used_credits = used; return b; });
+  await run('hook', { env, stdin: hookIn('PreToolUse'), fetchImpl: f });
+  used = 1268;
+  await run('hook', { env, stdin: hookIn('PreToolUse'), nowMs: NOW + 31e3, fetchImpl: f });
+  const r = json(await run('hook', { env, stdin: typed('/credit-guard:continue'), nowMs: NOW + 32e3, fetchImpl: f })).reason;
+  assert.match(r, /continue doesn't apply/);
+  assert.match(r, /credit-guard\.js" ack|usage-guard\.js" ack/);
+  assert.match(r, / off /);
+});
+
+test('review I2: on --all also ends every session pause', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  await run('hook', { env, stdin: typed('/credit-guard:off', 's1'), fetchImpl: f });
+  assert.match(json(await run('hook', { env, stdin: typed('/credit-guard:on --all', 's1'), fetchImpl: f })).reason, /on everywhere/);
+  assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason);
+});
+
+test('review I3: the change-it hint names the line\'s scope', async () => {
+  const { env, f, projectDir } = setup9();
+  const ev = (sid) => JSON.stringify({ hook_event_name: 'PreToolUse', session_id: sid, cwd: projectDir });
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard --project', 's1', projectDir), fetchImpl: f });
+  assert.match(reasonOf(await run('hook', { env, stdin: ev('s1'), fetchImpl: f })), /limit 5h off --hard --project /);
+  const { env: env2, f: f2 } = setup9();
+  await run('hook', { env: env2, stdin: typed('/credit-guard:limit 5h 10 --hard --session'), fetchImpl: f2 });
+  assert.match(reasonOf(await run('hook', { env: env2, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f2 })), /limit 5h off --hard --session/);
+  const { env: env3, f: f3 } = setup9();
+  const r = reasonOf(await run('hook', { env: { ...env3, USAGE_GUARD_LIMIT: '5h 10 --hard' }, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f3 }));
+  assert.match(r, /set at launch \(USAGE_GUARD_LIMIT\)/);
+  assert.doesNotMatch(r, /limit 5h off --hard/);
+});
+
+test('review I4: without the plugin, the way out names terminal commands', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 --hard'), fetchImpl: f });
+  const r = reasonOf(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f }));
+  assert.match(r, /usage-guard\.js" limit 5h off --hard/);
+  assert.match(r, /usage-guard\.js" off s1/);
+  assert.doesNotMatch(r, /\/credit-guard:/);
 });
