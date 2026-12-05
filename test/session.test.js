@@ -51,6 +51,7 @@ test('blocks at exactly the cap, allows just under', () => {
   assert.deepEqual(sessionVerdict(s, 's1', caps25, cfg, NOW, fmt), {
     verdict: 'block',
     stop: 'ask',
+    cause: 'budget-session',
     budgets: [{ key: 'five_hour', resetsAt: R }],
     message: "Usage guard: this session's 5-hour budget is used up (25.0 of 25 points since it started). Resets T. Work stopped.",
   });
@@ -171,4 +172,11 @@ test('modelFromHook reads both events and tolerates a missing model', () => {
   assert.equal(modelFromHook({ hook_event_name: 'SessionStart', model: '' }), null);
   assert.equal(modelFromHook({ hook_event_name: 'UserPromptSubmit', model: 'claude-fable-5-2' }), null);
   assert.equal(modelFromHook(null), null);
+});
+
+test('0.4.0: applyContinue copies default into the pass', () => {
+  const s = recordStop(defaultState(), 's1', { reached: [{ key: 'seven_day', value: 95, resetsAt: 9, default: true }], budgets: [] }, NOW);
+  const r = applyContinue(s, 's1', NOW);
+  assert.deepEqual(r.state.sessions.s1.passes.seven_day, { upTo: null, budget: false, default: true, resetsAt: 9 });
+  assert.deepEqual(r.passed, [{ key: 'seven_day', value: 95, budget: false, default: true }]);
 });

@@ -195,3 +195,84 @@ test('runLimits says when credits are not known yet, and that the defaults apply
   const on = readState(); on.creditsOn = true; save(on);
   assert.doesNotMatch(runLimits(reload(ctx)).text, /not known yet/);
 });
+
+// --- 0.4.0: off and on ---
+const { runOff, runOn } = require('../lib/commands');
+const { pausedFor } = require('../lib/session');
+
+test('parseTyped knows off, on and ack', () => {
+  assert.deepEqual(parseTyped('/credit-guard:off'), { cmd: 'off', words: [] });
+  assert.deepEqual(parseTyped('/credit-guard:on --all'), { cmd: 'on', words: ['--all'] });
+  assert.deepEqual(parseTyped('/credit-guard:ack'), { cmd: 'ack', words: [] });
+  for (const no of ['/credit-guard:offline', '/credit-guard:onboard', 'please /credit-guard:off', '<task-notification>/credit-guard:off']) assert.equal(parseTyped(no), null);
+});
+
+test('off pauses this session only', () => {
+  save({ ...readState(), creditsOn: true });
+  const r = runOff(reload(ctx), { sessionId: 's1' });
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.text, 'Usage guard: off in this session until you type /credit-guard:on. Credit protection is off too.');
+  assert.equal(pausedFor(readState(), 's1').scope, 'session');
+  assert.equal(pausedFor(readState(), 's2'), null);
+});
+
+test('off says nothing about credits when the account has them off', () => {
+  save({ ...readState(), creditsOn: false });
+  assert.equal(runOff(reload(ctx), { sessionId: 's1' }).text, 'Usage guard: off in this session until you type /credit-guard:on.');
+});
+
+test('off --all pauses everywhere', () => {
+  const r = runOff(reload(ctx), { sessionId: 's1', all: true });
+  assert.equal(r.text, 'Usage guard: off everywhere until /credit-guard:on --all.');
+  assert.equal(pausedFor(readState(), 'any').scope, 'all');
+});
+
+test('on clears the session pause', () => {
+  runOff(reload(ctx), { sessionId: 's1' });
+  const r = runOn(reload(ctx), { sessionId: 's1' });
+  assert.equal(r.text, 'Usage guard: on in this session.');
+  assert.equal(pausedFor(readState(), 's1'), null);
+});
+
+test('on while off everywhere points to --all', () => {
+  runOff(reload(ctx), { sessionId: 's1', all: true });
+  const r = runOn(reload(ctx), { sessionId: 's1' });
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.text, 'Usage guard: the guard is off everywhere; type /credit-guard:on --all.');
+  assert.equal(runOn(reload(ctx), { sessionId: 's1', all: true }).text, 'Usage guard: on everywhere.');
+  assert.equal(pausedFor(readState(), 's1'), null);
+});
+
+test('off twice and on with nothing paused are harmless (Review Focus 4)', () => {
+  runOff(reload(ctx), { sessionId: 's1' });
+  const before = readState().sessions.s1.paused;
+  const r = runOff(reload(ctx), { sessionId: 's1' });
+  assert.equal(r.exitCode, 0);
+  assert.deepEqual(readState().sessions.s1.paused, before);
+  const on = runOn(reload(ctx), { sessionId: 's2', all: true });
+  assert.equal(on.exitCode, 0);
+  assert.equal(pausedFor(readState(), 's2'), null);
+});
+
+test('off with extra words is an error (Review Focus 1)', () => {
+  const r = runOff(reload(ctx), { sessionId: 's1', words: ['now'] });
+  assert.equal(r.exitCode, 1);
+  assert.match(r.text, /Example: \/credit-guard:off --all/);
+  assert.equal(pausedFor(readState(), 's1'), null);
+});
+
+test('off from a terminal inside Claude Code is refused; on is not', () => {
+  const c = { ...reload(ctx), where: 'terminal', env: { CLAUDECODE: '1' } };
+  const r = runOff(c, { sessionId: 's1' });
+  assert.equal(r.exitCode, 1);
+  assert.match(r.text, /must come from you/);
+  assert.equal(pausedFor(readState(), 's1'), null);
+  assert.equal(runOff(c, { all: true }).exitCode, 1);
+  assert.equal(runOn(c, { sessionId: 's1' }).exitCode, 0);
+});
+
+test('off from a terminal without an id or --all is an error', () => {
+  const r = runOff({ ...reload(ctx), where: 'terminal', sessionId: null }, {});
+  assert.equal(r.exitCode, 1);
+  assert.match(r.text, /Example: off <session-id>/);
+});

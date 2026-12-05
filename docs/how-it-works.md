@@ -39,9 +39,13 @@ Every limit that applies is checked, and none overrides another. The first one u
 
 ## Continue
 
-`/credit-guard:continue` lets one session past the ask limits it has reached, until that meter resets. A higher ask limit still stops later. Hard limits and credit stops are never passed. A new window is detected when the reset time moves by more than 5 minutes.
+`/credit-guard:continue` lets one session past the ask limits it has reached, and past the built-in 95% stops, until that meter resets. A higher ask limit still stops later. Hard limits you set with `--hard`, credit stops and "can't confirm usage" stops are never passed. A new window is detected when the reset time moves by more than 5 minutes.
 
-Only a person can continue. The guard's own hook acts on the typed line. Run from Claude Code's own shell tool, the terminal `continue` refuses.
+`/credit-guard:off` switches the guard off in this session, whatever stopped it; `/credit-guard:off --all` does so in every session. It lasts until `/credit-guard:on` (or `on --all`). The status line shows `guard off`, and with `--all` every session is reminded once.
+
+Only a person can continue or switch the guard off. The guard's own hook acts on the typed line, so it uses no usage. Run from Claude Code's own shell tool, the terminal `continue` and `off` refuse.
+
+Every stop message ends with what to type to go on. A session keeps the hooks of the guard version it started with: after an update, a stop in an older session says to type `/reload-plugins`.
 
 ## Which model a session uses
 
@@ -60,7 +64,7 @@ If the model is still unknown, the limit isn't applied, and the guard warns once
 
 With nothing set:
 
-- **Credits on** (or not known yet): hard stops at 95% of the 5-hour and weekly limits, and a tripwire that stops at once if a credit is spent. To carry on after a tripwire stop, run the `ack` command the message prints.
+- **Credits on** (or not known yet): hard stops at 95% of the 5-hour and weekly limits, and a tripwire that stops at once if a credit is spent. To carry on after a tripwire stop, type `/credit-guard:ack`. `/credit-guard:continue` passes a 95% stop for the session; the tripwire still applies.
 - **Credits off:** no stops. The first prompt shows a note pointing to `/credit-guard:setup`.
 
 A credit budget above $0, or `limit credits off`, drops the two default 95% stops. `limit 5h off --hard` drops one of them.

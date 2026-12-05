@@ -166,3 +166,12 @@ test('loadConfig rejects a negative credit cap', () => {
   fs.writeFileSync(path.join(d, 'config.json'), '{"credit_cap_usd":-1}');
   assert.equal(loadConfig(d).credit_cap_usd, null);
 });
+
+test('0.4.0: a 0.3.1 state file (no paused key) reads as not paused', () => {
+  const f = path.join(tmp(), 'state.json');
+  const { paused, ...old } = defaultState();
+  fs.writeFileSync(f, JSON.stringify(old));
+  assert.deepEqual(readState(f).paused, { all: null });
+  fs.writeFileSync(f, JSON.stringify({ ...old, paused: 'x' }));
+  assert.deepEqual(readState(f).paused, { all: null });
+});

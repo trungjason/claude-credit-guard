@@ -70,14 +70,16 @@ Limits never override each other. A project or session limit can add an earlier 
 
 ## When a limit is reached
 
-The guard blocks the next prompt or tool call and Claude Code ends the turn. Nothing is lost. The message says which limit, where it was set, and when it resets.
+The guard blocks the next prompt or tool call and Claude Code ends the turn. Nothing is lost. The message says which limit, where it was set, when it resets, and what to type to go on.
 
-- **Ask limits** (the default) stop and ask. Type `/credit-guard:continue` to use the rest in this session, until that limit resets. Other sessions stay stopped. From a terminal: the stop message prints the exact command, `node "…/usage-guard.js" continue <session-id>`.
+- **Ask limits** (the default) stop and ask. Type `/credit-guard:continue` to use the rest in this session, until that limit resets. Other sessions stay stopped. The same works for the default 95% stops. From a terminal: the stop message prints the exact command, `node "…/usage-guard.js" continue <session-id>`.
 - **Hard limits** (`--hard`) can't be continued. Raise or remove the limit with `/credit-guard:limit`, or wait for the reset.
-- **Credit stops** are always hard. After checking a tripwire stop, run the `ack` command the message prints.
+- **Credit stops** are always hard. After checking a tripwire stop, type `/credit-guard:ack`.
 - **A model limit** also lets you switch model with `/model`.
 
-A typed `/credit-guard:limit`, `:limits` or `:continue` is answered by the guard itself, so it works while work is stopped and uses no usage.
+- **Any stop:** `/credit-guard:off` switches the guard off in this session until `/credit-guard:on` (`--all`: in every session).
+
+A typed `/credit-guard:limit`, `:limits`, `:continue`, `:off`, `:on` or `:ack` is answered by the guard itself, so it works while work is stopped and uses no usage. After updating the guard, type `/reload-plugins` in sessions that were already open.
 
 ## Commands
 
@@ -88,13 +90,14 @@ The same words work after `/credit-guard:` in Claude Code, and after `node <inst
 | `limit <meter> <number> [--hard] [--project \| --session]` | Sets a limit. Meters: `5h`, `week`, a model name such as `fable`, `credits` (in dollars). `limit 5h +25 --session` gives one session 25 more points. |
 | `limit <meter> off [--hard] [--project \| --session]` | Removes a limit. `limit 5h off --hard` turns a default 95% stop off. |
 | `limits` | Shows each meter's usage, the limits that apply here and where each was set. |
-| `continue` | Uses the rest after an ask stop, in this session (see above). In a terminal: `continue <session-id>`, or `continue --all`. |
+| `continue` | Uses the rest after an ask or default stop, in this session (see above). In a terminal: `continue <session-id>`, or `continue --all`. |
+| `off [--all]`, `on [--all]` | Switches the guard off in this session (or everywhere) until `on`. In a terminal: `off <session-id>` or `off --all`. |
 | `setup` | Guided setup, in Claude Code only. |
 | `status` | Everything the guard sees, as JSON. |
 | `statusline on\|off` | Adds or removes the status line. |
-| `ack` | Resumes after a credit-tripwire stop. |
+| `ack` | Resumes after a credit-tripwire stop. Works typed as `/credit-guard:ack`. |
 
-Scopes: no flag means everywhere; `--project` means this repo; `--session` means this session only. To switch the guard off for one session, start Claude Code with `USAGE_GUARD_OFF=1 claude`.
+Scopes: no flag means everywhere; `--project` means this repo; `--session` means this session only.
 
 Not sure what is set? Type `/credit-guard:limits`. Every setting, file and variable is listed in [docs/reference.md](docs/reference.md).
 
@@ -122,7 +125,7 @@ No. A reply with no tool calls can run past a limit, which is why the default st
 Your `config.json` settings still apply and become limits. One change: on an account with credits off and no thresholds set, the 95% stops are gone, because they protected nothing there. Set a limit with `/credit-guard:setup`. See [CHANGELOG.md](CHANGELOG.md).
 
 **How do I switch it off for a while?**
-For one session: `USAGE_GUARD_OFF=1 claude`. For the plugin: `claude plugin disable credit-guard@trungjason`, and `enable` to switch it back on.
+Type `/credit-guard:off` (this session) or `/credit-guard:off --all` (everywhere), and `/credit-guard:on` to switch it back. At launch: `USAGE_GUARD_OFF=1 claude`. For the plugin: `claude plugin disable credit-guard@trungjason`, and `enable` to switch it back on.
 
 ## Uninstall
 
