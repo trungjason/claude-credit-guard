@@ -57,7 +57,7 @@ test('hook blocks UserPromptSubmit at limit', async () => {
   const r = await run('hook', { env, stdin: hookIn('UserPromptSubmit'), fetchImpl: fakeFetch(at96) });
   const out = JSON.parse(r.stdout);
   assert.equal(out.decision, 'block');
-  assert.equal(out.suppressOriginalPrompt, false);
+  assert.equal(out.hookSpecificOutput, undefined); // a real stop keeps the prompt echo
   assert.ok(out.reason.startsWith('Usage guard: weekly limit at 96.0%'));
   assert.ok(out.reason.includes('Resets Mon 7 Dec 09:00'));
 });
@@ -765,4 +765,27 @@ test('every skill typed while stopped gets an answer with a way out, never only 
     const answered = !/Work stopped\./.test(out.reason) || (/\/credit-guard:limit </.test(out.reason) && /\/credit-guard:(continue|off)/.test(out.reason));
     assert.ok(answered, `${name}: ${out.reason}`);
   }
+});
+
+test('a typed command reply says it was answered, not stopped, and drops the prompt echo', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit 5h 80'), fetchImpl: f }));
+  assert.equal(out.decision, 'block'); // the only way to keep it from Claude
+  assert.equal(out.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
+  assert.equal(out.hookSpecificOutput.suppressOriginalPrompt, true);
+  assert.match(out.reason, /^Usage guard: 5-hour limit set/);
+  assert.match(out.reason, /isn't a stop/);
+});
+
+test('a real stop keeps the prompt echo, so it can be sent again', async () => {
+  const { env } = setup();
+  const out = json(await run('hook', { env, stdin: hookIn('UserPromptSubmit'), fetchImpl: fakeFetch(at96) }));
+  assert.ok(!out.hookSpecificOutput || out.hookSpecificOutput.suppressOriginalPrompt !== true);
+  assert.doesNotMatch(out.reason, /isn't a stop/);
+});
+
+test('"hard" without dashes works like --hard', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 hard'), fetchImpl: f }));
+  assert.match(out.reason, /hard stop at 10%/);
 });

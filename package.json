@@ -1,6 +1,6 @@
 {
   "name": "claude-credit-guard",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Set your own limits on Claude Code usage: 5-hour, weekly, per-model and credits.",
   "license": "MIT",
   "engines": {

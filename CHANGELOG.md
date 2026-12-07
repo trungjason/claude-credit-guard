@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-07
+
+### Fixed
+
+- **A command that worked looked like a stop.** Claude Code heads every reply to a typed `/credit-guard:` command "UserPromptSubmit operation blocked by hook", because the guard answers it itself so it uses no usage, and the header can't be changed. The reply now ends by saying the command was answered and isn't a stop, and the "Original prompt:" echo is left out. Real stops are unchanged.
+- `/credit-guard:limit 5h 10 hard` now works like `--hard`; it said "too many values".
+
 ## [0.4.1] - 2026-12-07
 
 > **After updating, type `/reload-plugins` in every session that was open during the update.**

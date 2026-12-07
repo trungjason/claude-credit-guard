@@ -214,7 +214,7 @@ async function typedCommand(ctx, ev, typed) {
     r = runLimit({ ...base, state, model: modelOf(state, sid) }, parseLimitCommand(typed.words));
   }
   log(ctx.p.log, `COMMAND ${typed.cmd} ${typed.words.join(' ')} -> ${r.exitCode}`);
-  return out(JSON.stringify(blockOutput('UserPromptSubmit', typedForm(r.text))));
+  return out(JSON.stringify(blockOutput('UserPromptSubmit', typedForm(r.text), { answered: true })));
 }
 
 function launchWarnings(invalid) {

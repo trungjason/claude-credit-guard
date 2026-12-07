@@ -28,10 +28,10 @@ test('the reference names every setting and variable the code reads', () => {
   for (const v of ['USAGE_GUARD_OFF', 'USAGE_GUARD_TZ', 'USAGE_GUARD_LIMIT', 'USAGE_GUARD_SESSION_5H', 'USAGE_GUARD_SESSION_WEEK']) assert.ok(ref.includes(v), v);
 });
 
-test('version 0.4.1 everywhere, with a changelog entry', () => {
-  assert.equal(readJson('package.json').version, '0.4.1');
-  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.4.1');
-  assert.match(read('CHANGELOG.md'), /## \[0\.4\.1\]/);
+test('version 0.4.2 everywhere, with a changelog entry', () => {
+  assert.equal(readJson('package.json').version, '0.4.2');
+  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.4.2');
+  assert.match(read('CHANGELOG.md'), /## \[0\.4\.2\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.4\.0\]/);
   assert.match(read('CHANGELOG.md').split('## [0.3.1]')[0], /\/reload-plugins/);
   assert.match(read('CHANGELOG.md'), /## \[0\.3\.1\]/);
