@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-07
+
+> **After updating, type `/reload-plugins` in every session that was open during the update.**
+
+### Fixed
+
+- **A bare `/credit-guard:limit`** (what Enter sends after picking it from the command menu) showed only "say which limit to set". It now shows your limits and how to change one.
+- **`/credit-guard:setup`, `:status` and `:statusline` while work is stopped** got only the stop message back, so there seemed to be no way to change a limit. They still can't run while stopped, because they use Claude, but the reply now shows your limits, the exact command to change one, and how to continue or switch the guard off. A test types every skill while stopped, so a new skill can't fall into this.
+- Examples in the guard's replies read `/credit-guard:limit 5h 80`, the form you type in Claude Code, instead of the terminal form `limit 5h 80`.
+
 ## [0.4.0] - 2026-12-05
 
 > **After updating, type `/reload-plugins` in every session that was open during the update.** A session keeps the guard version it started with, and older versions don't know the new commands.

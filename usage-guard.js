@@ -175,6 +175,19 @@ function wayOut(ctx, e) {
   return hint;
 }
 
+const CHANGE_HINT = 'To change one, type /credit-guard:limit <5h|week|fable|credits> <number|off> [--hard] [--project|--session].';
+
+// The limits table, as /credit-guard:limits shows it.
+async function limitsReply(ctx, base, sid) {
+  let state = readState(ctx.p.state);
+  state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
+  return runLimits({ ...base, state, model: modelOf(state, sid) });
+}
+
+// Messages say "Example: limit 5h 80", which is the terminal form. Typed in Claude Code it
+// needs the /credit-guard: prefix, or it goes to Claude as a plain prompt.
+const typedForm = (text) => text.replace(/Example: limit /g, 'Example: /credit-guard:limit ');
+
 // A typed /credit-guard:limit, :limits or :continue line, answered by the hook itself.
 async function typedCommand(ctx, ev, typed) {
   const lock = (mutate, waitMs) => withLock(ctx, mutate, waitMs);
@@ -191,14 +204,17 @@ async function typedCommand(ctx, ev, typed) {
   } else if (typed.cmd === 'off' || typed.cmd === 'on') {
     const run = typed.cmd === 'off' ? runOff : runOn;
     r = run({ ...base, state: readState(ctx.p.state) }, { sessionId: sid, all: typed.words.includes('--all'), words: typed.words });
+  } else if (typed.cmd === 'limits' || !typed.words.length) {
+    // A bare /credit-guard:limit is what Enter sends after picking it from the menu.
+    r = await limitsReply(ctx, base, sid);
+    if (typed.cmd === 'limit') r = { ...r, text: `${r.text}\n${CHANGE_HINT} Example: /credit-guard:limit week 95` };
   } else {
     let state = readState(ctx.p.state);
     state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
-    const c = { ...base, state, model: modelOf(state, sid) };
-    r = typed.cmd === 'limit' ? runLimit(c, parseLimitCommand(typed.words)) : runLimits(c);
+    r = runLimit({ ...base, state, model: modelOf(state, sid) }, parseLimitCommand(typed.words));
   }
   log(ctx.p.log, `COMMAND ${typed.cmd} ${typed.words.join(' ')} -> ${r.exitCode}`);
-  return out(JSON.stringify(blockOutput('UserPromptSubmit', r.text)));
+  return out(JSON.stringify(blockOutput('UserPromptSubmit', typedForm(r.text))));
 }
 
 function launchWarnings(invalid) {
@@ -270,7 +286,15 @@ async function hookMode(io, ctx) {
     let d = e.d;
     if (d.verdict === 'block') {
       if (d.stop === 'ask' || d.stop === 'default') recordAskStop(ctx, e);
-      const message = d.message + wayOut(ctx, e) + reloadHint(ctx, e.state);
+      let message = d.message + wayOut(ctx, e) + reloadHint(ctx, e.state);
+      const own = ev.hook_event_name === 'UserPromptSubmit' && typeof ev.prompt === 'string' && ev.prompt.trim().match(/^\/credit-guard:(\S+)/);
+      if (own) {
+        // setup, status and statusline need Claude, so the stop holds. Answer with what can
+        // be done from here instead of only repeating the stop.
+        const sid = ev.session_id ? String(ev.session_id) : null;
+        const lim = await limitsReply(ctx, { ...ctx, where: 'hook', sessionId: sid, projectDir: projectDirFor({ env: ctx.env, ev }) }, sid);
+        message += `\n/credit-guard:${own[1]} needs Claude, so it can't run while work is stopped.\n${lim.text}\n${CHANGE_HINT} Example: /credit-guard:limit 5h 90`;
+      }
       log(ctx.p.log, `BLOCK ${ev.hook_event_name} ${ev.tool_name || ''} ${message}`);
       return out(JSON.stringify(blockOutput(ev.hook_event_name, message)));
     }

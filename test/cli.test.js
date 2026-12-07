@@ -714,3 +714,55 @@ test('review I4: without the plugin, the way out names terminal commands', async
   assert.match(r, /usage-guard\.js" off s1/);
   assert.doesNotMatch(r, /\/credit-guard:/);
 });
+
+test('a bare typed limit (picked from autocomplete) shows the limits and how to change one', async () => {
+  const { env, f } = setup9();
+  await run('hook', { env, stdin: typed('/credit-guard:limit week 90'), fetchImpl: f });
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit'), fetchImpl: f }));
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /weekly .*ask at 90% \(everywhere\)/);
+  assert.match(out.reason, /\/credit-guard:limit <5h\|week\|/);
+  assert.match(out.reason, /Example: \/credit-guard:limit week 95/);
+  assert.doesNotMatch(out.reason, /say which limit/);
+});
+
+test('a bad typed limit gives an example you can type', async () => {
+  const { env, f } = setup9();
+  const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit week'), fetchImpl: f }));
+  assert.match(out.reason, /Example: \/credit-guard:limit 5h 80/);
+});
+
+test('the guard\'s other commands are answered while stopped, not swallowed by the stop', async () => {
+  const { env: e0, f } = setup9();
+  const env = asPlugin(e0);
+  await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f });
+  for (const line of ['/credit-guard:setup', '/credit-guard:status', '/credit-guard:statusline off']) {
+    const out = json(await run('hook', { env, stdin: typed(line), fetchImpl: f }));
+    assert.equal(out.decision, 'block', line);
+    assert.match(out.reason, /5-hour .*ask at 10%/, line); // the limits, not just the stop
+    assert.match(out.reason, /\/credit-guard:continue/, line);
+    assert.match(out.reason, /\/credit-guard:limit 5h/, line);
+  }
+});
+
+test('the guard\'s other commands go to their skill when not stopped', async () => {
+  const { env, f } = setup9();
+  assert.ok(allowed(await run('hook', { env, stdin: typed('/credit-guard:setup'), fetchImpl: f })));
+});
+
+test('every skill typed while stopped gets an answer with a way out, never only the stop', async () => {
+  const skills = fs.readdirSync(path.join(__dirname, '..', 'skills'));
+  assert.ok(skills.length >= 9);
+  for (const name of skills) {
+    const { env: e0, f } = setup9();
+    const env = asPlugin(e0);
+    await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10'), fetchImpl: f });
+    assert.ok(json(await run('hook', { env, stdin: hookIn('PreToolUse', 's1'), fetchImpl: f })).stopReason, 'stopped first');
+    const r = await run('hook', { env, stdin: typed(`/credit-guard:${name}`), fetchImpl: f });
+    const out = json(r);
+    assert.equal(out.decision, 'block', name); // answered by the hook, never sent to Claude
+    // Either the command did its job, or the reply shows the limits and how to change them.
+    const answered = !/Work stopped\./.test(out.reason) || (/\/credit-guard:limit </.test(out.reason) && /\/credit-guard:(continue|off)/.test(out.reason));
+    assert.ok(answered, `${name}: ${out.reason}`);
+  }
+});
