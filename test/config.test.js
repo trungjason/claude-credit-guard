@@ -62,3 +62,8 @@ test('saveGlobalLimits creates the file when there is none', () => {
   saveGlobalLimits(dir, (l) => setLine(l, '5h', 'ask', 80));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')), { limits: { '5h': { ask: 80 } } });
 });
+
+test('0.5.0: endpoint_max_s defaults to 900 and can be set', () => {
+  assert.equal(DEFAULTS.endpoint_max_s, 900);
+  assert.equal(loadConfig(dirWith({ endpoint_max_s: 120 })).endpoint_max_s, 120);
+});

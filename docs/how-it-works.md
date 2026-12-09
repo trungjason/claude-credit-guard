@@ -17,7 +17,11 @@ When a limit is reached, the guard blocks the prompt or tool call and ends the t
 The guard reads usage from two places and uses the higher figure:
 
 - **The status line.** Claude Code passes its `rate_limits` data (5-hour and weekly) to the status line command, with the session's model and project folder.
-- **Anthropic's usage address.** `GET https://api.anthropic.com/api/oauth/usage`, the same data the `/usage` command shows. It also reports per-model weekly limits (for example Fable) and usage credits. The guard calls it at most once a minute, using the login token Claude Code already keeps. If Anthropic rate-limits it (HTTP 429), it waits longer each time, up to 5 minutes. On macOS the token comes from the Keychain.
+- **Anthropic's usage address.** `GET https://api.anthropic.com/api/oauth/usage`, the same data the `/usage` command shows. It also reports per-model weekly limits (for example Fable) and usage credits. The guard calls it using the login token Claude Code already keeps, and only as often as it needs to. On macOS the token comes from the Keychain.
+
+**How often it asks.** The status line already gives the 5-hour and weekly figures, so the usage address is needed for credits (spent only once a plan meter reaches 100%) and for model limits. The guard asks every 15 minutes while usage is 30 points or more from the nearest of those, every 5 minutes from 10 to 30 points, and every minute when closer. Without a fresh status line (none installed, a headless run, an idle window) it asks every minute, as the usage address is then the only source for every figure. `endpoint_max_s` sets the 15 minutes; `60` restores once a minute everywhere.
+
+**When it's refused.** If Anthropic rate-limits a call (HTTP 429), the guard waits longer each time, up to 5 minutes, and after a success it eases back one step at a time rather than straight to the shortest wait. The log notes when a call succeeds after failures.
 
 The usage address is undocumented and may change. The guard reads its newer `limits` list first and falls back to the older `five_hour` and `seven_day` keys.
 
@@ -58,7 +62,7 @@ If the model is still unknown, the limit isn't applied, and the guard warns once
 - **Hard limits** stop when the last known figure was within 10 points of the limit (`unconfirmed_margin`), because the guard can't confirm you're still under. If the login token is missing or expired, they stop only at the limit itself: a stopped session never refreshes the token, so stopping earlier could lock you out for days.
 - **Ask limits** let work continue and warn once per session. They are for pacing, so a data gap must not stop work.
 - **Model limits** depend on the usage address alone. While it is down, they don't stop.
-- **Credits.** If the credit spend can't be read, the tripwire pauses and the guard warns. With a credit budget set, it stops near the plan limit (98%, or 100% with a token problem) rather than spend blind.
+- **Credits.** Credits are spent only once a plan meter is used up. So while the status line is fresh, both plan meters are at or under 90%, and neither has gone above 90% since the last credit reading, the guard keeps using that reading's figure: the tripwire stays on and the status line shows the figure with its age, for example `credits $12.50/$40.00 (12m ago)`. Otherwise, if the credit spend can't be read, the tripwire pauses and the guard warns. With a credit budget set, it stops near the plan limit (98%, or 100% with a token problem) rather than spend blind.
 
 ## Defaults
 
@@ -79,6 +83,7 @@ A credit budget above $0, or `limit credits off`, drops the two default 95% stop
 
 - **Idle windows can show old numbers.** An idle Claude Code window can redraw its status line with outdated figures. The guard takes the higher of its two sources, so this can only make it stop early, for up to a minute.
 - **Missing reset times.** When the usage address returns no reset time, a stop message leaves the time out or says "can't confirm".
-- **Old readings count when nothing newer exists.** A reading up to 5 minutes old is still used.
+- **Old readings count when nothing newer exists.** A 5-hour or weekly reading up to 5 minutes old is still used. A model or credit reading lasts until the next check is due, plus 5 minutes.
+- **Far from a limit, changes show up later.** A model limit 30 points or more from its stop is checked every 15 minutes, so a jump in that meter shows up to 15 minutes late. Weekly model meters move slowly, and the checks speed up as the meter nears the stop.
 - **Unknown model.** With the model unknown, a reply that makes no tool calls gets past a model limit. A subagent on a different model is judged by its parent session's model.
 - **Session budgets count the whole account.** `limit 5h +25 --session` stops that session once the account's usage has risen 25 points since it started, so other sessions' use counts too.

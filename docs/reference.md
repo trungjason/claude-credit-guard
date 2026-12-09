@@ -69,7 +69,8 @@ Use the `limit` command for limits. The other keys are rarely needed:
 | `unconfirmed_margin` | 10 | When usage can't be confirmed, a hard limit stops if usage was last seen this many points below it, or closer. |
 | `credit_cap_margin_usd` | 0.5 | How far below a credit budget to stop, in dollars. One reply can overshoot. |
 | `credit_unknown_block_pct` | 98 | With a credit budget set, stop at this % of a plan limit when the spend can't be read. |
-| `endpoint_ttl_s` | 60 | How often to ask the usage address, at most, in seconds. |
+| `endpoint_ttl_s` | 60 | How often to ask the usage address near a limit, at most, in seconds. |
+| `endpoint_max_s` | 900 | How long to wait between calls to the usage address when usage is far from every limit, in seconds. 60 restores the old once-a-minute cadence. |
 | `statusline_ttl_s` | 60 | How long a status line reading counts as fresh, in seconds. |
 | `stale_s` | 300 | Readings older than this, in seconds, count as missing. |
 | `timeout_ms` | 3000 | How long to wait for the usage address. |

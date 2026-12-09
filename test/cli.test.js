@@ -315,7 +315,7 @@ test('F3: statusline marks stale credits', async () => {
   await run('statusline', { env, stdin: '{}', fetchImpl: f });
   fail = true;
   const r = await run('statusline', { env, stdin: '{}', nowMs: NOW + 400e3, fetchImpl: f });
-  assert.ok(r.stdout.endsWith('credits ? (stale: http-429)'), r.stdout);
+  assert.ok(r.stdout.endsWith('credits $12.50/$40.00 (6m ago)'), r.stdout);
 });
 
 test('F3: endpoint default TTL is 60 s', () => {
@@ -788,4 +788,105 @@ test('"hard" without dashes works like --hard', async () => {
   const { env, f } = setup9();
   const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit 5h 10 hard'), fetchImpl: f }));
   assert.match(out.reason, /hard stop at 10%/);
+});
+
+// --- 0.5.0: headroom-paced refresh ---
+const slIn = (pct, extra = {}) => JSON.stringify({ ...extra, rate_limits: {
+  five_hour: { used_percentage: pct, resets_at: Math.floor((NOW + 4e6) / 1000) },
+  seven_day: { used_percentage: pct, resets_at: Math.floor((NOW + 4e6) / 1000) } } });
+const defaultSetup = () => { const s = setup(); fs.writeFileSync(path.join(s.dir, 'config.json'), '{}'); return s; };
+const readLog = (dir) => { try { return fs.readFileSync(path.join(dir, 'usage-guard.log'), 'utf8'); } catch { return ''; } };
+
+test('0.5.0: far from limits the endpoint is called every 15 minutes', async () => {
+  const { env } = defaultSetup();
+  const f = fakeFetch(fixture);
+  const counts = [];
+  for (const t of [0, 61e3, 600e3, 901e3]) {
+    await run('statusline', { env, stdin: slIn(30), nowMs: NOW + t, fetchImpl: f });
+    counts.push(f.calls);
+  }
+  assert.deepEqual(counts, [1, 1, 1, 2]);
+});
+
+test('0.5.0: a 429 when far retries on the backoff, not after 15 minutes', async () => {
+  const { env } = defaultSetup();
+  const f = fakeFetch(() => (f.calls === 2 ? 429 : fixture()));
+  await run('statusline', { env, stdin: slIn(30), fetchImpl: f });
+  await run('statusline', { env, stdin: slIn(30), nowMs: NOW + 901e3, fetchImpl: f });
+  assert.equal(f.calls, 2);
+  await run('statusline', { env, stdin: slIn(30), nowMs: NOW + 962e3, fetchImpl: f });
+  assert.equal(f.calls, 3);
+});
+
+test('0.5.0: a success lowers the backoff by one', async () => {
+  const { env, dir } = defaultSetup();
+  const f = fakeFetch(() => (f.calls <= 3 ? 429 : fixture()));
+  for (const t of [0, 61e3, 182e3, 423e3]) await run('hook', { env, stdin: hookIn('PreToolUse'), nowMs: NOW + t, fetchImpl: f });
+  assert.equal(f.calls, 4);
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  assert.equal(st.backoffCount, 2);
+  assert.equal(st.failStreak, 0);
+  assert.match(readLog(dir), /refresh ok after 3 failures/);
+});
+
+test('0.5.0: the log names Retry-After', async () => {
+  const { env, dir } = defaultSetup();
+  const f = async () => ({ status: 429, headers: { get: (h) => (h.toLowerCase() === 'retry-after' ? '120' : null) }, text: async () => '' });
+  await run('hook', { env, stdin: hookIn('PreToolUse'), fetchImpl: f });
+  assert.match(readLog(dir), /refresh failed: http-429 \(retry-after 120s\)/);
+});
+
+async function projectLineCalls(withLine) {
+  const { env, projectDir } = setup9();
+  fs.writeFileSync(path.join(env.USAGE_GUARD_DIR, 'config.json'), '{}');
+  if (withLine) {
+    fs.mkdirSync(path.join(projectDir, '.claude'));
+    fs.writeFileSync(path.join(projectDir, '.claude', 'credit-guard.json'), '{"limits": {"fable": {"ask": 25}}}');
+  }
+  const f = fakeFetch(limitsBody);
+  const sl = slIn(20, { session_id: 's1', model: fable, workspace: { project_dir: projectDir } });
+  await run('statusline', { env, stdin: sl, fetchImpl: f });
+  await run('statusline', { env, stdin: sl, nowMs: NOW + 30e3, fetchImpl: f });
+  await run('hook', { env, stdin: evIn('PreToolUse', 's1', { cwd: projectDir }), nowMs: NOW + 61e3, fetchImpl: f });
+  const hookCalls = f.calls;
+  await run('statusline', { env, stdin: sl, nowMs: NOW + 122e3, fetchImpl: f });
+  return [hookCalls, f.calls];
+}
+
+test('0.5.0: a project model line shortens the interval in the hook and the status line', async () => {
+  assert.deepEqual(await projectLineCalls(true), [2, 3]);
+  assert.deepEqual(await projectLineCalls(false), [1, 1]);
+});
+
+// --- 0.5.0: the credit figure's age ---
+test('0.5.0: ageText', () => {
+  const { ageText } = require('../lib/format');
+  assert.equal(ageText(30e3), '1m ago');
+  assert.equal(ageText(720e3), '12m ago');
+  assert.equal(ageText(7300e3), '2h ago');
+});
+
+test('0.5.0: credits ? only when never read', async () => {
+  const { env } = setup();
+  const r = await run('statusline', { env, stdin: '{}', fetchImpl: fakeFetch(() => 429) });
+  assert.ok(r.stdout.endsWith('credits ? (stale: http-429)'), r.stdout);
+});
+
+test('0.5.0: cap mode shows the age', async () => {
+  const { env, dir } = setup();
+  withCap(dir, 35);
+  let fail = false;
+  const f = fakeFetch(() => (fail ? 429 : fixture()));
+  await run('statusline', { env, stdin: '{}', fetchImpl: f });
+  fail = true;
+  const r = await run('statusline', { env, stdin: '{}', nowMs: NOW + 400e3, fetchImpl: f });
+  assert.ok(r.stdout.endsWith('credits $12.50/$35.00 cap (6m ago)'), r.stdout);
+});
+
+test('final: the backoff count stops growing once the wait reaches 5 minutes', async () => {
+  const { env, dir } = defaultSetup();
+  const f = fakeFetch(() => 429);
+  for (let i = 0; i < 8; i++) await run('hook', { env, stdin: hookIn('PreToolUse'), nowMs: NOW + i * 301e3, fetchImpl: f });
+  assert.equal(f.calls, 8);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).backoffCount, 4);
 });
