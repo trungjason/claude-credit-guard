@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-09
+
+> **After updating, type `/reload-plugins` in every session that was open during the update.** Older sessions keep asking the usage address every minute.
+
+### Changed
+
+- **Far fewer calls to the usage address.** It kept answering HTTP 429 (rate limited), which paused credit protection. The guard now asks every 15 minutes while usage is far from every limit, every 5 minutes nearer, and every minute within 10 points, as before. Without a fresh status line it still asks every minute.
+- **Credits stay protected while the usage address refuses.** Far from the plan limits (status line fresh, both meters at or under 90%), the last credit figure counts as current, so "can't read credit spend" no longer appears just because of a rate limit.
+- **The status line shows the credit figure's age** after a failed refresh, for example `credits $12.50/$40.00 (12m ago)`, instead of `credits ?`. `credits ?` remains when no figure has ever been read.
+- **After a 429 the wait eases off one step per success** instead of going straight back to once a minute.
+
+### Added
+
+- `endpoint_max_s` (default 900): the longest wait between calls. `60` restores the old behaviour.
+- Log lines `refresh ok after N failures`, and `(retry-after Ns)` on a 429 that names a wait.
+
 ## [0.4.2] - 2026-12-07
 
 ### Fixed

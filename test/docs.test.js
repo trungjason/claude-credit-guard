@@ -28,9 +28,10 @@ test('the reference names every setting and variable the code reads', () => {
   for (const v of ['USAGE_GUARD_OFF', 'USAGE_GUARD_TZ', 'USAGE_GUARD_LIMIT', 'USAGE_GUARD_SESSION_5H', 'USAGE_GUARD_SESSION_WEEK']) assert.ok(ref.includes(v), v);
 });
 
-test('version 0.4.2 everywhere, with a changelog entry', () => {
-  assert.equal(readJson('package.json').version, '0.4.2');
-  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.4.2');
+test('version 0.5.0 everywhere, with a changelog entry', () => {
+  assert.equal(readJson('package.json').version, '0.5.0');
+  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.5.0');
+  assert.match(read('CHANGELOG.md'), /## \[0\.5\.0\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.4\.2\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.4\.0\]/);
   assert.match(read('CHANGELOG.md').split('## [0.3.1]')[0], /\/reload-plugins/);
@@ -51,4 +52,11 @@ test('0.4.0: the README names off and on; the reference names the new state fiel
   for (const c of ['/credit-guard:off', '/credit-guard:on', '/credit-guard:ack']) assert.ok(readme.includes(c), c);
   const ref = read('docs/reference.md');
   for (const f of ['paused', 'newestVersion']) assert.ok(ref.includes(f), f);
+});
+
+test('0.5.0: how-it-works describes the paced checks and the credit inference', () => {
+  const doc = read('docs/how-it-works.md');
+  assert.doesNotMatch(doc, /at most once a minute/);
+  assert.match(doc, /15 minutes/);
+  assert.match(doc, /90%/);
 });

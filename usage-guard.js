@@ -23,17 +23,20 @@ const MODEL_EVENTS = new Set(['SessionStart', 'PostModelSwitch']);
 const BACKOFF_MAX_MS = 300000;
 const out = (stdout = '', exitCode = 0, stderr = '') => ({ stdout, stderr, exitCode });
 
-async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, tokenOpts = {}) {
+// view: the lines that apply to the calling session; undefined means the default view.
+async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, tokenOpts = {}, view = undefined) {
   const ttl = cfg.endpoint_ttl_s * 1000;
   const throttled = () => (state.lastAttemptAt && nowMs - state.lastAttemptAt < ttl && nowMs >= state.lastAttemptAt)
     || (typeof state.backoffUntil === 'number' && nowMs < state.backoffUntil);
-  if (!force && (!needsRefresh(state, cfg, nowMs) || throttled())) return state;
+  if (!force && (!needsRefresh(state, cfg, nowMs, view) || throttled())) return state;
   const release = tryLock(p.lock, cfg.lock_stale_ms, Date.now());
   if (!release) return state;
   try {
     state = readState(p.state); // another session may have refreshed meanwhile
-    if (!force && (!needsRefresh(state, cfg, nowMs) || throttled())) return state;
+    if (!force && (!needsRefresh(state, cfg, nowMs, view) || throttled())) return state;
     state = { ...state, lastAttemptAt: nowMs };
+    const failedBefore = state.failStreak || 0;
+    let note = '';
     const t = readToken(p.credentials, nowMs, { service: p.keychainService, ...tokenOpts });
     if (t.error) {
       state.lastError = t.error;
@@ -43,20 +46,31 @@ async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, t
         state.lastError = r.error;
         if (r.error === 'http-429') {
           // Rate limited: honour Retry-After, else double the wait each time, up to 5 minutes.
-          const count = (state.backoffCount || 0) + 1;
+          // The count stops at the step where the wait first reaches the cap, so a long streak
+          // doesn't take as many successes to ease back.
+          const top = Math.max(1, Math.ceil(Math.log2(BACKOFF_MAX_MS / ttl)) + 1);
+          const count = Math.min((state.backoffCount || 0) + 1, top);
           const wait = r.retryAfterS ? r.retryAfterS * 1000 : Math.min(ttl * 2 ** (count - 1), BACKOFF_MAX_MS);
           state.backoffCount = count;
           state.backoffUntil = nowMs + wait;
         }
+        if (r.retryAfterS) note = ` (retry-after ${r.retryAfterS}s)`;
       } else {
-        state.backoffCount = 0;
+        // Ease off one step per success: snapping back to the shortest wait gets refused again.
+        state.backoffCount = Math.max(0, (state.backoffCount || 0) - 1);
         state.backoffUntil = null;
         const reading = parseEndpoint(r.body, nowMs);
         if (reading) state = applyReading(state, reading, 'endpoint', cfg);
         else state.lastError = 'unknown-shape';
       }
     }
-    if (state.lastError) log(p.log, `refresh failed: ${state.lastError}`);
+    if (state.lastError) {
+      state.failStreak = failedBefore + 1;
+      log(p.log, `refresh failed: ${state.lastError}${note}`);
+    } else {
+      state.failStreak = 0;
+      if (failedBefore > 0) log(p.log, `refresh ok after ${failedBefore} failures`);
+    }
     // A failed write must not turn a correct decision into an error-allow:
     // keep going with the in-memory state.
     try { writeState(p.state, state); } catch (e) { log(p.log, `ERROR write: ${e.code || e.message}`); }
@@ -90,11 +104,13 @@ function withLock(ctx, mutate, waitMs = 0) {
 // (the view) and the decision. Used by the hook and by a typed continue.
 async function evaluate(ctx, ev, opts = {}) {
   let state = readState(ctx.p.state);
-  state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
   const sid = ev.session_id ? String(ev.session_id) : null;
   const projectDir = projectDirFor({ env: ctx.env, ev });
   const project = readProjectLimits(projectDir);
   const launch = parseLaunch(ctx.env);
+  // How often to ask the usage address depends on this session's lines (project, model…).
+  const before = buildView({ state, cfg: ctx.cfg, sessionId: sid, project: project.limits, launch: launch.limits, model: modelOf(state, sid) });
+  state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts, before);
   let model = modelOf(state, sid);
   const viewFor = (m) => buildView({ state, cfg: ctx.cfg, sessionId: sid, project: project.limits, launch: launch.limits, model: m });
   let view = viewFor(model);
@@ -350,9 +366,10 @@ async function statuslineMode(io, ctx) {
     let state = null;
     try { state = withLock(ctx, update); } catch (e) { log(ctx.p.log, `ERROR write: ${e.code || e.message}`); }
     if (!state) state = update(readState(ctx.p.state)); // lock busy: in memory only
-    state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
     const project = readProjectLimits(projectDirFor({ env: {}, input }));
     const launch = parseLaunch(ctx.env);
+    const before = buildView({ state, cfg: ctx.cfg, sessionId: meta.sessionId, project: project.limits, launch: launch.limits, model: modelOf(state, meta.sessionId) });
+    state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts, before);
     const view = buildView({ state, cfg: ctx.cfg, sessionId: meta.sessionId, project: project.limits, launch: launch.limits, model: modelOf(state, meta.sessionId) });
     let d = { verdict: 'allow' };
     const pause = pausedFor(state, meta.sessionId);

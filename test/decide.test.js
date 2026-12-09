@@ -293,13 +293,11 @@ test('F1: cap mode does not trust credits the latest endpoint reading did not ca
   assert.match(d.message, /^Usage guard: can't confirm credit spend \(last seen 100\.0% of the 5-hour limit, stop at 98%\)/);
 });
 
-test('F3: tripwire mode warns when credit data is stale', () => {
-  const s = withEndpoint(endpointReading({ at: NOW - 400e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 10, resetsAt: NOW + 1e6 }, credits: { enabled: true, used: 1250, limit: 4000 } }));
+test('F3 (0.5.0): far from the plan limits, a stale credit reading is inferred unchanged', () => {
+  const s = withEndpoint(endpointReading({ at: NOW - 1800e3, five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 10, resetsAt: NOW + 1e6 }, credits: { enabled: true, used: 1250, limit: 4000 } }));
   s.readings.statusline = { at: NOW, five_hour: { pct: 5, resetsAt: NOW + 1e6 }, seven_day: { pct: 10, resetsAt: NOW + 1e6 } };
   s.lastError = 'http-429';
-  const d = decide(s, cfg, NOW, fmt);
-  assert.equal(d.verdict, 'allow');
-  assert.equal(d.warn, "Usage guard: can't read credit spend (http-429); the credit tripwire is paused. Plan limits still apply.");
+  assert.deepEqual(decide(s, cfg, NOW, fmt), { verdict: 'allow' });
 });
 
 // --- 0.3.0: model meters and credit state ---
@@ -526,4 +524,127 @@ test('credit verdicts carry their cause', () => {
 test('an ask stop carries cause:"ask"', () => {
   const s = off(at(80.4, 10));
   assert.equal(decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80)])).cause, 'ask');
+});
+
+// --- 0.5.0: headroom-paced checks ---
+const { refreshIntervalMs } = require('../lib/decide');
+const cfg60 = { ...DEFAULTS };
+function planState({ five, seven, slAgeMs = 0, models = {}, epAgeMs = 0, credits = { enabled: true, used: 1250, limit: 4000 } }) {
+  const win = (pct) => ({ pct, resetsAt: NOW + 1e6 });
+  let s = applyReading(defaultState(), { at: NOW - epAgeMs, five_hour: win(five), seven_day: win(seven), models, credits, creditsOn: true }, 'endpoint');
+  s = applyReading(s, { at: NOW - slAgeMs, five_hour: win(five), seven_day: win(seven) }, 'statusline');
+  return s;
+}
+
+test('0.5.0: interval follows headroom', () => {
+  assert.equal(refreshIntervalMs(planState({ five: 34, seven: 22 }), cfg60, NOW), 900e3);
+  assert.equal(refreshIntervalMs(planState({ five: 75, seven: 22 }), cfg60, NOW), 300e3);
+  assert.equal(refreshIntervalMs(planState({ five: 92, seven: 22 }), cfg60, NOW), 60e3);
+});
+
+test('0.5.0: a stale status line keeps the 60 s cadence', () => {
+  assert.equal(refreshIntervalMs(planState({ five: 34, seven: 22, slAgeMs: 61e3 }), cfg60, NOW), 60e3);
+  assert.equal(refreshIntervalMs(withEndpoint(endpointReading({ five: { pct: 5, resetsAt: NOW + 1e6 }, seven: { pct: 5, resetsAt: NOW + 1e6 } })), cfg60, NOW), 60e3);
+});
+
+test('0.5.0: a model line near its stop shortens the interval', () => {
+  const s = planState({ five: 20, seven: 20, models: { fable: { pct: 45, resetsAt: NOW + 1e6, name: 'Fable' } } });
+  const fable = { key: 'fable', kind: 'ask', value: 50, scope: 'project' };
+  assert.equal(refreshIntervalMs(s, cfg60, NOW, { lines: [fable], unknownModelLines: [] }), 60e3);
+  assert.equal(refreshIntervalMs(s, cfg60, NOW, { lines: [], unknownModelLines: [fable] }), 60e3);
+});
+
+test('0.5.0: a model line for an unreported model is ignored', () => {
+  const s = planState({ five: 20, seven: 20 });
+  const fable = { key: 'fable', kind: 'ask', value: 50, scope: 'global' };
+  assert.equal(refreshIntervalMs(s, cfg60, NOW, { lines: [fable], unknownModelLines: [] }), 900e3);
+});
+
+test('0.5.0: credit protection off and no model lines still caps at endpoint_max_s', () => {
+  const s = planState({ five: 95, seven: 22 });
+  assert.equal(refreshIntervalMs(s, { ...cfg60, limits: { credits: { hard: 'off' } } }, NOW, { lines: [], unknownModelLines: [] }), 900e3);
+});
+
+test('final: credits switched off on the account still count plan headroom', () => {
+  const s = planState({ five: 95, seven: 22 });
+  s.creditsOn = false; // the user may switch extra usage on at the limit
+  assert.equal(refreshIntervalMs(s, cfg60, NOW, { lines: [], unknownModelLines: [] }), 60e3);
+});
+
+test('final: a model line already reached does not pin the interval', () => {
+  const s = planState({ five: 20, seven: 20, models: { fable: { pct: 70, resetsAt: NOW + 1e6, name: 'Fable' } } });
+  const fable = { key: 'fable', kind: 'ask', value: 50, scope: 'global' };
+  assert.equal(refreshIntervalMs(s, cfg60, NOW, { lines: [fable], unknownModelLines: [] }), 900e3);
+});
+
+test('0.5.0: endpoint_max_s at or below the TTL restores the old cadence', () => {
+  const s = planState({ five: 10, seven: 10 });
+  assert.equal(refreshIntervalMs(s, { ...cfg60, endpoint_max_s: 60 }, NOW), 60e3);
+  assert.equal(refreshIntervalMs(s, { ...cfg60, endpoint_max_s: 10 }, NOW), 60e3);
+  assert.equal(refreshIntervalMs(s, { ...cfg60, endpoint_max_s: 200 }, NOW), 200e3);
+});
+
+test('0.5.0: needsRefresh with a 10-minute-old reading', () => {
+  assert.equal(needsRefresh(planState({ five: 34, seven: 22, epAgeMs: 600e3 }), cfg60, NOW), false);
+  assert.equal(needsRefresh(planState({ five: 92, seven: 22, epAgeMs: 600e3 }), cfg60, NOW), true);
+});
+
+test('0.5.0: model readings last interval + stale_s', () => {
+  const fable = { pct: 20, resetsAt: NOW + 1e6, name: 'Fable' };
+  assert.equal(effectiveWindow(planState({ five: 10, seven: 10, epAgeMs: 720e3, models: { fable } }), 'fable', cfg60, NOW).status, 'known');
+  assert.equal(effectiveWindow(planState({ five: 10, seven: 10, epAgeMs: 1500e3, models: { fable } }), 'fable', cfg60, NOW).status, 'unknown');
+});
+
+// --- 0.5.0: credits inferred safe ---
+const { creditsInferred } = require('../lib/decide');
+const STALE_CREDITS_WARN = "Usage guard: can't read credit spend (http-429); the credit tripwire is paused. Plan limits still apply.";
+const inferState = ({ five = 50, slAgeMs = 0, used = 1250 } = {}) => {
+  const s = planState({ five, seven: 20, slAgeMs, epAgeMs: 1800e3, credits: { enabled: true, used, limit: 4000 } });
+  s.lastError = 'http-429';
+  return s;
+};
+
+test('0.5.0: no inference near the plan limit', () => {
+  const s = inferState({ five: 91 });
+  assert.equal(creditsInferred(s, cfg60, NOW), false);
+  assert.equal(decide(s, cfg60, NOW, fmt).warn, STALE_CREDITS_WARN);
+});
+
+test('0.5.0: no inference on a stale status line', () => {
+  const s = inferState({ slAgeMs: 61e3 });
+  assert.equal(creditsInferred(s, cfg60, NOW), false);
+  assert.equal(decide(s, cfg60, NOW, fmt).warn, STALE_CREDITS_WARN);
+});
+
+test('0.5.0: a peak above 90 blocks inference until a credit reading', () => {
+  let s = inferState({ five: 20 });
+  assert.equal(creditsInferred(s, cfg60, NOW), true);
+  s = applyReading(s, { at: NOW - 30e3, five_hour: { pct: 100, resetsAt: NOW - 10e3 }, seven_day: { pct: 20, resetsAt: NOW + 1e6 } }, 'statusline');
+  s = applyReading(s, { at: NOW, five_hour: { pct: 10, resetsAt: NOW + 18000e3 }, seven_day: { pct: 20, resetsAt: NOW + 1e6 } }, 'statusline');
+  s.lastError = 'http-429';
+  assert.equal(creditsInferred(s, cfg60, NOW), false);
+  assert.equal(decide(s, cfg60, NOW, fmt).warn, STALE_CREDITS_WARN);
+  s = applyReading(s, { at: NOW, five_hour: { pct: 10, resetsAt: NOW + 18000e3 }, seven_day: { pct: 20, resetsAt: NOW + 1e6 }, models: {}, credits: { enabled: true, used: 1300, limit: 4000 }, creditsOn: true }, 'endpoint');
+  assert.equal(s.peakSinceCredits, 20);
+  assert.equal(creditsInferred(s, cfg60, NOW + 1800e3 - 1), false, 'status line no longer fresh then');
+  s.readings.statusline.at = NOW + 1800e3;
+  assert.equal(creditsInferred(s, cfg60, NOW + 1800e3), true);
+});
+
+test('0.5.0: budget mode compares the last known spend under inference', () => {
+  const c = { ...cfg60, credit_cap_usd: 35 };
+  const d = decide(inferState({ used: 3460 }), c, NOW, fmt);
+  assert.equal(d.stop, 'credits');
+  assert.equal(d.cause, 'budget');
+  assert.deepEqual(decide(inferState({ used: 1000 }), c, NOW, fmt), { verdict: 'allow' });
+});
+
+test('0.5.0: an endpoint reading without credits blocks inference and keeps the baseline', () => {
+  let s = inferState();
+  const baseline = s.tripwire.baseline;
+  s = applyReading(s, { at: NOW - 1700e3, five_hour: { pct: 50, resetsAt: NOW + 1e6 }, seven_day: { pct: 20, resetsAt: NOW + 1e6 }, models: {}, credits: null, creditsOn: null }, 'endpoint');
+  s.lastError = 'http-429';
+  assert.equal(s.tripwire.baseline, baseline);
+  assert.deepEqual(s.credits, { enabled: true, used: 1250, limit: 4000 });
+  assert.equal(creditsInferred(s, cfg60, NOW), false);
 });
