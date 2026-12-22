@@ -36,7 +36,7 @@ test('runPassthrough failing command returns null', () => {
 
 test('cli statusline with passthrough prints user text · guard text', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pt-'));
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ statusline_passthrough: `${node} -e "process.stdout.write('mine')"`, statusline_passthrough_timeout_ms: 10000 }));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ statusline_style: 'plain', statusline_passthrough: `${node} -e "process.stdout.write('mine')"`, statusline_passthrough_timeout_ms: 10000 }));
   const env = { USAGE_GUARD_DIR: dir, USAGE_GUARD_CREDENTIALS: path.join(dir, 'none.json'), USAGE_GUARD_TZ: 'UTC' };
   const r = await main(['statusline'], { stdin: '{}', env, nowMs: NOW, fetchImpl: async () => ({ status: 500, text: async () => '' }), platform: 'linux' });
   assert.ok(r.stdout.startsWith('mine · 5h '), r.stdout);
@@ -45,6 +45,7 @@ test('cli statusline with passthrough prints user text · guard text', async () 
 test('cli statusline waits statusline_passthrough_timeout_ms for a slow status line', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-pt-'));
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+    statusline_style: 'plain',
     statusline_passthrough: `${node} -e "setTimeout(()=>process.stdout.write('slow'),1500)"`,
     statusline_passthrough_timeout_ms: 5000,
   }));

@@ -33,7 +33,7 @@ claude plugin validate .
 
 | Path | What it is |
 |---|---|
-| `usage-guard.js` | Entry point: `hook`, `statusline`, `status`, `limit`, `limits`, `continue` and `ack` modes. |
+| `usage-guard.js` | Entry point: `hook`, `statusline`, `status`, `limit`, `limits`, `continue`, `off`, `on`, `ack`, `doctor` and `set` modes. |
 | `lib/` | Decision logic (`decide.js`, pure), limits and scopes (`limits.js`, `project.js`), commands (`commands.js`), data sources, session state, settings edits, the plugin runtime copy. |
 | `install.js` | Manual install and uninstall, and the plugin status-line setup. |
 | `.claude-plugin/`, `hooks/`, `skills/` | The Claude Code plugin. |

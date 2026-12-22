@@ -76,7 +76,9 @@ test('loadConfig merges overrides and survives bad JSON', () => {
   assert.equal(c.threshold_five_hour, DEFAULTS.threshold_five_hour);
   assert.equal(c.stale_s, 300);
   fs.writeFileSync(path.join(d, 'config.json'), '{bad');
-  assert.deepEqual(loadConfig(d), { ...DEFAULTS });
+  const { configError, ...rest } = loadConfig(d);
+  assert.deepEqual(rest, { ...DEFAULTS });
+  assert.match(configError, /not valid JSON/);
 });
 
 test('C1: readState retries transient read errors', () => {

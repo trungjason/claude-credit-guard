@@ -10,6 +10,8 @@ Claude Code runs the guard at these points:
 - before and after each tool call (`PreToolUse`, `PostToolUse`), subagents included;
 - when a session starts and when you switch model (`SessionStart`, `PostModelSwitch`), only to note which model the session uses. These never block.
 
+**Early warning.** Within 10 points of a limit the guard says so once, with the time you'll reach it at the pace of the last hour. `/credit-guard:set heads-up 5` changes the distance, `off` switches it off.
+
 When a limit is reached, the guard blocks the prompt or tool call and ends the turn. The message says which limit was reached, where it was set and when it resets.
 
 ## Where the numbers come from
@@ -23,13 +25,19 @@ The guard reads usage from two places and uses the higher figure:
 
 **When it's refused.** If Anthropic rate-limits a call (HTTP 429), the guard waits longer each time, up to 5 minutes, and after a success it eases back one step at a time rather than straight to the shortest wait. The log notes when a call succeeds after failures.
 
+A wait the server asks for is kept for 30 minutes at most.
+
+**Several windows open.** Every open window writes its status line figures, and an idle one repeats those of its last reply. Usage only rises within a window, so the guard ignores a status line figure lower than one it has already seen in that window, or from a window that has ended. If usage really fell (a limit reset), the usage address confirms it within a minute; when that address can't be read, the guard believes the lower figure after a minute. Sessions that had been continued past a limit are then stopped by it again.
+
+**Behind a proxy.** The guard uses the same `HTTPS_PROXY` and `NO_PROXY` variables as Claude Code. The connection is encrypted between the guard and Anthropic, so the proxy can't read the token. SOCKS proxies aren't supported.
+
 The usage address is undocumented and may change. The guard reads its newer `limits` list first and falls back to the older `five_hour` and `seven_day` keys.
 
 All sessions on the machine share one state file, so they share one view of your account. Anthropic reports usage for the whole account, so other sessions' use counts toward every limit.
 
 ## The login token
 
-The token is only ever sent to `api.anthropic.com`. It is never printed, logged, stored or refreshed. The plugin declares that one host in its manifest.
+The token is only ever sent to `api.anthropic.com`, and never along a redirect. It is never printed, logged, stored or refreshed. The plugin declares that one host in its manifest.
 
 **Several profiles.** If you run more than one Claude Code profile (`CLAUDE_CONFIG_DIR`), install the guard in each profile that should have one. Each install reads its own profile's login, from that folder's `.credentials.json` or, on macOS, from that profile's own Keychain entry. It does so even when you run its commands from a terminal without `CLAUDE_CONFIG_DIR` set.
 
@@ -40,6 +48,8 @@ Every limit that applies is checked, and none overrides another. The first one u
 - Limits come from four places: everywhere (`config.json`), the project (`.claude/credit-guard.json`), the session (set with `--session`), and the launch environment (`USAGE_GUARD_LIMIT`).
 - A project or session limit can add an earlier stop. It can never lift a stop set elsewhere. So a file in a cloned repo can only make the guard stricter, and the stop message names where the limit came from.
 - Each meter can have an ask limit and a hard limit in each place.
+- The project file comes with the repo, so it isn't trusted: it must be a regular file of at most 64 KB, and its text is never repeated in messages.
+- A `config.json` or project file that can't be read is reported, and a `limit` command won't overwrite it.
 
 ## Continue
 
@@ -47,7 +57,7 @@ Every limit that applies is checked, and none overrides another. The first one u
 
 `/credit-guard:off` switches the guard off in this session, whatever stopped it; `/credit-guard:off --all` does so in every session. It lasts until `/credit-guard:on` (or `on --all`). The status line shows `guard off`, and with `--all` every session is reminded once.
 
-Only a person can continue or switch the guard off. The guard's own hook acts on the typed line, so it uses no usage. Run from Claude Code's own shell tool, the terminal `continue` and `off` refuse.
+Only a person can continue, clear the tripwire, switch the guard off or loosen a limit. The guard's own hook acts on the typed line, so it uses no usage. Run from Claude Code's own shell tool, `continue`, `off`, `ack` and a `limit` that allows more than now all refuse; adding or tightening a limit works. The guard also refuses tool calls that reach around this: running its hook by hand, changing its files or the project limits, or switching it off in a settings file. This is best effort. Claude runs with your own rights, so a script written to hide what it does can still get past it.
 
 Every stop message ends with what to type to go on. A session keeps the hooks of the guard version it started with: after an update, a stop in an older session says to type `/reload-plugins`.
 
@@ -56,6 +66,11 @@ Every stop message ends with what to type to go on. A session keeps the hooks of
 A model limit (for example `fable 50`) applies only when the guard knows the session runs on that model. It learns the model from the `SessionStart` and `PostModelSwitch` hooks and from the status line, newest first. When nothing is recorded and a model limit is at its stop, it reads the model from the last reply in the session's transcript.
 
 If the model is still unknown, the limit isn't applied, and the guard warns once per session.
+
+## Sessions that don't use your plan
+
+The guard's figures are for your subscription login. On Amazon Bedrock, Google Vertex AI or Microsoft Foundry your plan's limits don't apply, so the guard says so once and doesn't stop the session. When `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set, the guard can't tell whether Claude Code uses it: it warns once and keeps checking your limits.
+
 
 ## When usage can't be read
 
@@ -81,7 +96,7 @@ A credit budget above $0, or `limit credits off`, drops the two default 95% stop
 
 ## Known limitations
 
-- **Idle windows can show old numbers.** An idle Claude Code window can redraw its status line with outdated figures. The guard takes the higher of its two sources, so this can only make it stop early, for up to a minute.
+- **Idle windows can show old numbers.** An idle Claude Code window can redraw its status line with outdated figures. The guard ignores figures it can tell are old (see above). Right after a real drop in usage, it can stop early for up to a minute.
 - **Missing reset times.** When the usage address returns no reset time, a stop message leaves the time out or says "can't confirm".
 - **Old readings count when nothing newer exists.** A 5-hour or weekly reading up to 5 minutes old is still used. A model or credit reading lasts until the next check is due, plus 5 minutes.
 - **Far from a limit, changes show up later.** A model limit 30 points or more from its stop is checked every 15 minutes, so a jump in that meter shows up to 15 minutes late. Weekly model meters move slowly, and the checks speed up as the meter nears the stop.

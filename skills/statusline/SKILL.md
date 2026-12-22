@@ -1,6 +1,6 @@
 ---
 name: statusline
-description: Turn the credit guard's status line on or off. It shows 5-hour and weekly usage and credit spend under the prompt.
+description: Turn the credit guard's status line on or off. It shows the model, 5-hour and weekly usage, limits and credit spend under the prompt.
 disable-model-invocation: true
 argument-hint: "[on|off]"
 ---

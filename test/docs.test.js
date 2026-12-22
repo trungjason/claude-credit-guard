@@ -28,9 +28,10 @@ test('the reference names every setting and variable the code reads', () => {
   for (const v of ['USAGE_GUARD_OFF', 'USAGE_GUARD_TZ', 'USAGE_GUARD_LIMIT', 'USAGE_GUARD_SESSION_5H', 'USAGE_GUARD_SESSION_WEEK']) assert.ok(ref.includes(v), v);
 });
 
-test('version 0.5.0 everywhere, with a changelog entry', () => {
-  assert.equal(readJson('package.json').version, '0.5.0');
-  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.5.0');
+test('version 0.6.0 everywhere, with a changelog entry', () => {
+  assert.equal(readJson('package.json').version, '0.6.0');
+  assert.equal(readJson('.claude-plugin/plugin.json').version, '0.6.0');
+  assert.match(read('CHANGELOG.md'), /## \[0\.6\.0\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.5\.0\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.4\.2\]/);
   assert.match(read('CHANGELOG.md'), /## \[0\.4\.0\]/);
@@ -52,6 +53,13 @@ test('0.4.0: the README names off and on; the reference names the new state fiel
   for (const c of ['/credit-guard:off', '/credit-guard:on', '/credit-guard:ack']) assert.ok(readme.includes(c), c);
   const ref = read('docs/reference.md');
   for (const f of ['paused', 'newestVersion']) assert.ok(ref.includes(f), f);
+});
+
+test('0.6.0: the docs name the new commands and what can and cannot be protected', () => {
+  const ref = read('docs/reference.md');
+  for (const c of ['doctor', 'set <name> <value>', 'off [30m]', 'HTTPS_PROXY']) assert.ok(ref.includes(c), c);
+  for (const c of ['/credit-guard:doctor', '/credit-guard:off 30m']) assert.ok(read('README.md').includes(c), c);
+  assert.match(read('docs/how-it-works.md'), /best effort/);
 });
 
 test('0.5.0: how-it-works describes the paced checks and the credit inference', () => {

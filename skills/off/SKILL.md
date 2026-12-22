@@ -1,8 +1,8 @@
 ---
 name: off
-description: Switch the credit guard off for this session (or with --all, everywhere) until /credit-guard:on. Only the user can do this.
+description: Switch the credit guard off for this session (or with --all, everywhere) for a while, such as 30m, or until /credit-guard:on. Only the user can do this.
 disable-model-invocation: true
-argument-hint: "[--all]"
+argument-hint: "[30m|2h] [--all]"
 ---
 
 The guard's hook normally answers `/credit-guard:off` itself, before it reaches you. You are seeing this because it didn't, so the guard is still on.

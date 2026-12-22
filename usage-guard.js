@@ -1,33 +1,39 @@
 #!/usr/bin/env node
 'use strict';
 // Usage guard: stops Claude Code before plan limits spill into usage credits.
-// Modes: hook | statusline | status | limit | limits | continue | ack. See README.md and
+// Modes: hook | statusline | status | limit | limits | continue | off | on | ack | doctor | set. See README.md and
 // docs/superpowers/specs/2026-12-02-claude-credit-guard-design.md.
 const fs = require('fs');
+const path = require('path');
 const { loadConfig, paths, ENDPOINT } = require('./lib/config');
 const { readState, writeState, tryLock, log } = require('./lib/state');
 const { parseEndpoint, parseStatusline, parseStatuslineMeta, readToken, fetchUsage } = require('./lib/sources');
-const { applyReading, ack, effectiveWindow, needsRefresh, decide, defaultView, dollars, capMode, ackCommand } = require('./lib/decide');
+const { applyReading, ack, effectiveWindow, needsRefresh, linePassed, decide, defaultView, dollars, capMode, ackCommand } = require('./lib/decide');
 const { formatReset, blockOutput, statusLineText } = require('./lib/format');
-const { hasCaps, sessionLimits, updateSession, sessionVerdict, recordStop, recordModel, modelOf, modelFromHook, pausedFor } = require('./lib/session');
+const { prune, hasCaps, sessionLimits, updateSession, sessionVerdict, recordStop, recordModel, modelOf, modelFromHook, pausedFor } = require('./lib/session');
 const { buildView, parseLaunch, globalLimits } = require('./lib/limits');
 const { projectDirFor, readProjectLimits } = require('./lib/project');
 const { lastModel } = require('./lib/transcript');
 const { label, meterOf } = require('./lib/meters');
-const { runPassthrough, combine } = require('./lib/passthrough');
+const { cloudProvider, otherLogin } = require('./lib/billing');
+const { protectedCall } = require('./lib/protect');
 const { pluginEnv, syncRuntime, packageVersion, ownVersion, compareVersions } = require('./lib/runtime');
-const { parseTyped, parseLimitCommand, runLimit, runLimits, runContinue, runOff, runOn, continueCommand } = require('./lib/commands');
+const { parseTyped, parseLimitCommand, runLimit, runLimits, runContinue, runOff, runOn, runSet, parseDuration, continueCommand } = require('./lib/commands');
+const { headsUp } = require('./lib/pace');
+// The hook runs twice per tool call, so what most calls don't use (the proxy, the doctor, the
+// status line, notifications) is loaded where it's needed.
 
 const HOOK_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionStart', 'PostModelSwitch']);
 const MODEL_EVENTS = new Set(['SessionStart', 'PostModelSwitch']);
 const BACKOFF_MAX_MS = 300000;
+const RETRY_AFTER_MAX_MS = 1800000; // a server asking for more is asked again after this
 const out = (stdout = '', exitCode = 0, stderr = '') => ({ stdout, stderr, exitCode });
 
 // view: the lines that apply to the calling session; undefined means the default view.
 async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, tokenOpts = {}, view = undefined) {
   const ttl = cfg.endpoint_ttl_s * 1000;
   const throttled = () => (state.lastAttemptAt && nowMs - state.lastAttemptAt < ttl && nowMs >= state.lastAttemptAt)
-    || (typeof state.backoffUntil === 'number' && nowMs < state.backoffUntil);
+    || (typeof state.backoffUntil === 'number' && nowMs < state.backoffUntil && state.backoffUntil - nowMs <= RETRY_AFTER_MAX_MS);
   if (!force && (!needsRefresh(state, cfg, nowMs, view) || throttled())) return state;
   const release = tryLock(p.lock, cfg.lock_stale_ms, Date.now());
   if (!release) return state;
@@ -50,7 +56,7 @@ async function refreshIfNeeded(state, cfg, p, nowMs, fetchImpl, force = false, t
           // doesn't take as many successes to ease back.
           const top = Math.max(1, Math.ceil(Math.log2(BACKOFF_MAX_MS / ttl)) + 1);
           const count = Math.min((state.backoffCount || 0) + 1, top);
-          const wait = r.retryAfterS ? r.retryAfterS * 1000 : Math.min(ttl * 2 ** (count - 1), BACKOFF_MAX_MS);
+          const wait = r.retryAfterS ? Math.min(r.retryAfterS * 1000, RETRY_AFTER_MAX_MS) : Math.min(ttl * 2 ** (count - 1), BACKOFF_MAX_MS);
           state.backoffCount = count;
           state.backoffUntil = nowMs + wait;
         }
@@ -93,6 +99,7 @@ function withLock(ctx, mutate, waitMs = 0) {
   if (!release) return null;
   try {
     const next = mutate(readState(ctx.p.state));
+    if (next.sessions) next.sessions = prune(next.sessions, ctx.now);
     writeState(ctx.p.state, next);
     return next;
   } finally {
@@ -204,6 +211,32 @@ async function limitsReply(ctx, base, sid) {
 // needs the /credit-guard: prefix, or it goes to Claude as a plain prompt.
 const typedForm = (text) => text.replace(/Example: limit /g, 'Example: /credit-guard:limit ');
 
+// True when settings.json also runs the manual install's hook next to this copy.
+function manualInstallToo(ctx) {
+  const { readJsonObject } = require('./lib/files');
+  const { guardCommands, hasGuardHook } = require('./lib/settings');
+  const other = path.join(ctx.p.configDir, 'claude-credit-guard');
+  if (path.resolve(other) === path.resolve(ctx.p.dir)) return false;
+  const { raw } = readJsonObject(path.join(ctx.p.configDir, 'settings.json'));
+  const groups = Object.values((raw && raw.hooks) || {}).filter((g) => Array.isArray(g) && g.every((x) => x && Array.isArray(x.hooks)));
+  return groups.some((g) => hasGuardHook(g, guardCommands(other).hook));
+}
+
+async function doctorReply(ctx, ev) {
+  const e = await evaluate(ctx, ev, { noSessionWrite: true });
+  const newer = compareVersions(ctx.version, e.state.newestVersion) < 0;
+  return require('./lib/doctor').runDoctor({
+    state: e.state, cfg: ctx.cfg, now: ctx.now, fmt: ctx.fmt, view: e.view,
+    launchInvalid: e.launch.invalid, projectProblems: e.project.problems,
+    pause: pausedFor(e.state, e.sid, ctx.now), off: ctx.env.USAGE_GUARD_OFF === '1',
+    cloud: cloudProvider(ctx.env), login: otherLogin(ctx.env), proxy: ctx.proxy && require('./lib/proxy').describeProxy(ctx.proxy),
+    version: ctx.version, newest: newer ? e.state.newestVersion : null, twoGuards: manualInstallToo(ctx),
+    inSession: ctx.where === 'hook',
+  });
+}
+
+const IGNORES_WORDS = new Set(['continue', 'ack', 'limits', 'doctor']);
+
 // A typed /credit-guard:limit, :limits or :continue line, answered by the hook itself.
 async function typedCommand(ctx, ev, typed) {
   const lock = (mutate, waitMs) => withLock(ctx, mutate, waitMs);
@@ -217,6 +250,10 @@ async function typedCommand(ctx, ev, typed) {
     r = runContinue({ ...base, state: readState(ctx.p.state), model: e.model, decision: e.d, hint }, { sessionId: sid });
   } else if (typed.cmd === 'ack') {
     r = await runAck(ctx);
+  } else if (typed.cmd === 'doctor') {
+    r = await doctorReply(base, ev);
+  } else if (typed.cmd === 'set') {
+    r = runSet(base, typed.words);
   } else if (typed.cmd === 'off' || typed.cmd === 'on') {
     const run = typed.cmd === 'off' ? runOff : runOn;
     r = run({ ...base, state: readState(ctx.p.state) }, { sessionId: sid, all: typed.words.includes('--all'), words: typed.words });
@@ -229,6 +266,7 @@ async function typedCommand(ctx, ev, typed) {
     state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
     r = runLimit({ ...base, state, model: modelOf(state, sid) }, parseLimitCommand(typed.words));
   }
+  if (IGNORES_WORDS.has(typed.cmd) && typed.words.length) r = { ...r, text: `${r.text}\nThe text after the command was not sent to Claude. Send it as its own message.` };
   log(ctx.p.log, `COMMAND ${typed.cmd} ${typed.words.join(' ')} -> ${r.exitCode}`);
   return out(JSON.stringify(blockOutput('UserPromptSubmit', typedForm(r.text), { answered: true })));
 }
@@ -260,7 +298,7 @@ function reloadHint(ctx, state) {
 // is reminded once.
 function pausedReminder(ctx, ev, pause) {
   if (pause.scope !== 'all') return out();
-  const key = `paused:${ev.session_id || 'unknown'}`;
+  const key = `paused:${pause.at}:${ev.session_id || 'unknown'}`;
   let first = false;
   try {
     withLock(ctx, (fresh) => {
@@ -271,7 +309,39 @@ function pausedReminder(ctx, ev, pause) {
     log(ctx.p.log, `ERROR write: ${err.code || err.message}`);
   }
   if (!first) return out();
-  return out(JSON.stringify({ systemMessage: `Usage guard is off everywhere since ${ctx.fmt(pause.at)}. /credit-guard:on --all turns it back on.` }));
+  return out(JSON.stringify({ systemMessage: `Usage guard is off everywhere since ${ctx.fmt(pause.at)}${pause.until ? `, until ${ctx.fmt(pause.until)}` : ''}. /credit-guard:on --all turns it back on.` }));
+}
+
+// One desktop notification per stop. Not for a prompt just typed: that user is at the screen.
+function notifyStop(ctx, e) {
+  const d = e.d;
+  const at = d.line || (d.reached && d.reached[0]) || {};
+  const key = `notified:${e.sid || 'unknown'}:${d.cause}:${at.key || ''}:${at.value || ''}:${Math.floor(ctx.now / 3600e3)}`;
+  if (readState(ctx.p.state).warned.includes(key)) return;
+  try {
+    withLock(ctx, (fresh) => ({ ...fresh, warned: [...fresh.warned, key] }), 500);
+    ctx.notify({ title: 'Claude Code stopped', body: d.message });
+  } catch (err) {
+    log(ctx.p.log, `ERROR notify: ${err.code || err.message}`);
+  }
+}
+
+// Shows each kind of warning once per session, so a small one doesn't use up the only chance to
+// report a serious one later. Null when every kind was already shown.
+function warnOnce(ctx, sessionId, warnings) {
+  const keyOf = (w) => `${sessionId || 'unknown'}:${w.kind}`;
+  const { warned } = readState(ctx.p.state);
+  const news = warnings.filter((w) => !warned.includes(keyOf(w)));
+  if (!news.length) return null;
+  const keys = [...new Set(news.map(keyOf))];
+  try {
+    withLock(ctx, (fresh) => ({ ...fresh, warned: [...fresh.warned.filter((x) => !keys.includes(x)), ...keys] }));
+  } catch (err) {
+    log(ctx.p.log, `ERROR write: ${err.code || err.message}`);
+  }
+  const text = news.map((w) => w.text).join(' ');
+  log(ctx.p.log, `WARN ${sessionId || 'unknown'} ${text}`);
+  return out(JSON.stringify({ systemMessage: text }));
 }
 
 const NOTE = 'Usage guard: installed, but no limits are set for this account. Run /credit-guard:setup to set one.';
@@ -294,9 +364,25 @@ async function hookMode(io, ctx) {
     if (ev.hook_event_name === 'UserPromptSubmit' || ev.hook_event_name === 'PreToolUse') noteVersion(ctx);
     const typed = ev.hook_event_name === 'UserPromptSubmit' ? parseTyped(ev.prompt) : null;
     if (typed) return await typedCommand(ctx, ev, typed);
-    if (ctx.env.USAGE_GUARD_OFF === '1') return out();
-    const pause = pausedFor(readState(ctx.p.state), ev.session_id ? String(ev.session_id) : null);
+    if (ctx.env.USAGE_GUARD_OFF === '1') {
+      // A repo's settings file can set this too, so it isn't left unsaid.
+      if (ev.hook_event_name !== 'UserPromptSubmit') return out();
+      return warnOnce(ctx, ev.session_id, [{ kind: 'off-env', text: 'Usage guard: off in this session, because USAGE_GUARD_OFF is set.' }]) || out();
+    }
+    if (ev.hook_event_name === 'PreToolUse') {
+      const plugin = pluginEnv(ctx.env);
+      const reason = protectedCall(ev, { dir: ctx.p.dir, root: plugin && plugin.root, projectDir: projectDirFor({ env: ctx.env, ev }) });
+      if (reason) {
+        log(ctx.p.log, `REFUSED ${ev.tool_name} ${reason}`);
+        return out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+      }
+    }
+    const pause = pausedFor(readState(ctx.p.state), ev.session_id ? String(ev.session_id) : null, ctx.now);
     if (pause) return pausedReminder(ctx, ev, pause);
+    const cloud = cloudProvider(ctx.env);
+    if (cloud) {
+      return warnOnce(ctx, ev.session_id, [{ kind: 'billing', text: `Usage guard: this session runs on ${cloud}, so your plan's limits don't apply and the guard won't stop it.` }]) || out();
+    }
 
     const e = await evaluate(ctx, ev);
     let d = e.d;
@@ -312,30 +398,23 @@ async function hookMode(io, ctx) {
         message += `\n/credit-guard:${own[1]} needs Claude, so it can't run while work is stopped.\n${lim.text}\n${CHANGE_HINT} Example: /credit-guard:limit 5h 90`;
       }
       log(ctx.p.log, `BLOCK ${ev.hook_event_name} ${ev.tool_name || ''} ${message}`);
+      if (ctx.cfg.notify && ev.hook_event_name !== 'UserPromptSubmit') notifyStop(ctx, e);
       return out(JSON.stringify(blockOutput(ev.hook_event_name, message)));
     }
+    const as = (kind) => (text) => ({ kind, text });
+    const login = otherLogin(ctx.env);
     const warnings = [
-      ...launchWarnings(e.launch.invalid),
-      ...(ctx.cfg.limitProblems || []).map((x) => `Usage guard: config.json: ${x}; ignored.`),
-      ...e.project.problems.map((x) => `Usage guard: ${x}; ignored.`),
+      ...(ctx.cfg.configError ? [as('config')(`Usage guard: ${ctx.cfg.configError}.`)] : []),
+      ...(login ? [as('billing')(`Usage guard: ${login} is set. If this session uses it, your plan's limits don't apply here, but the guard still checks them. /status shows which login is in use.`)] : []),
+      ...launchWarnings(e.launch.invalid).map(as('launch')),
+      ...(ctx.cfg.limitProblems || []).map((x) => `Usage guard: config.json: ${x}; ignored.`).map(as('config')),
+      ...e.project.problems.map((x) => `Usage guard: ${x}; ignored.`).map(as('project')),
       ...e.unknownAtStop.filter((l, i, a) => a.findIndex((x) => x.key === l.key) === i)
-        .map((l) => `Usage guard: can't tell which model this session uses, so the ${label(l.key)} limit isn't applied here.`),
+        .map((l) => ({ kind: `model-${l.key}`, text: `Usage guard: can't tell which model this session uses, so the ${label(l.key)} limit isn't applied here.` })),
+      ...(d.warns || []),
+      ...headsUp(e.state, ctx.cfg, ctx.now, ctx.fmt, e.view, { effective: effectiveWindow, passed: linePassed }),
     ];
-    if (d.warn) warnings.push(d.warn);
-    const key = e.sid || 'unknown';
-    if (warnings.length) {
-      if (!e.state.warned.includes(key)) {
-        try {
-          withLock(ctx, (fresh) => ({ ...fresh, warned: [...fresh.warned.filter((x) => x !== key), key] }));
-        } catch (err) {
-          log(ctx.p.log, `ERROR write: ${err.code || err.message}`);
-        }
-        const text = warnings.join(' ');
-        log(ctx.p.log, `WARN ${key} ${text}`);
-        return out(JSON.stringify({ systemMessage: text }));
-      }
-      return out();
-    }
+    if (warnings.length) return warnOnce(ctx, e.sid, warnings) || out();
     // Nothing set anywhere for this account (not just nothing for this session's model).
     const nothingSet = !Object.keys(globalLimits(ctx.cfg)).length && !Object.keys(e.project.limits).length
       && !Object.keys(e.launch.limits).length && !Object.keys(sessionLimits(e.state, e.sid)).length;
@@ -351,6 +430,8 @@ async function hookMode(io, ctx) {
 }
 
 async function statuslineMode(io, ctx) {
+  const { runPassthrough, combine } = require('./lib/passthrough');
+  const { richStatusLine } = require('./lib/statusline');
   try {
     let input = {};
     try { input = JSON.parse(io.stdin || '{}'); } catch {}
@@ -372,8 +453,8 @@ async function statuslineMode(io, ctx) {
     state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts, before);
     const view = buildView({ state, cfg: ctx.cfg, sessionId: meta.sessionId, project: project.limits, launch: launch.limits, model: modelOf(state, meta.sessionId) });
     let d = { verdict: 'allow' };
-    const pause = pausedFor(state, meta.sessionId);
-    if (ctx.env.USAGE_GUARD_OFF !== '1' && !pause) {
+    const pause = pausedFor(state, meta.sessionId, ctx.now);
+    if (ctx.env.USAGE_GUARD_OFF !== '1' && !pause && !cloudProvider(ctx.env)) {
       d = decide(state, ctx.cfg, ctx.now, ctx.fmt, view);
       if (d.verdict !== 'block' && meta.sessionId && hasCaps(view.budgets)) {
         const sv = sessionVerdict(state, meta.sessionId, view.budgets, ctx.cfg, ctx.now, ctx.fmt);
@@ -381,14 +462,17 @@ async function statuslineMode(io, ctx) {
       }
     }
     const session = hasCaps(view.budgets) && meta.sessionId ? { id: meta.sessionId, caps: view.budgets } : null;
-    const guard = statusLineText(state, ctx.cfg, ctx.now, d, session, view, pause ? pause.scope : null);
+    const rich = ctx.cfg.statusline_style !== 'plain';
+    const guard = rich
+      ? richStatusLine({ state, cfg: ctx.cfg, now: ctx.now, decision: d, session, view, pause, model: meta.model, env: ctx.env, timeZone: ctx.tz })
+      : statusLineText(state, ctx.cfg, ctx.now, d, session, view, pause ? pause.scope : null);
     let user = null;
     if (ctx.cfg.statusline_passthrough) {
       const t = ctx.cfg.statusline_passthrough_timeout_ms;
       user = runPassthrough(ctx.cfg.statusline_passthrough, io.stdin || '', t > 0 ? t : 1000);
       if (user === null) log(ctx.p.log, 'passthrough: your status line command failed or printed nothing');
     }
-    return out(combine(user, guard));
+    return out(rich && user ? `${user}\n${guard}` : combine(user, guard));
   } catch (e) {
     log(ctx.p.log, `ERROR statusline: ${e && e.stack ? e.stack : e}`);
     return out('usage-guard error');
@@ -415,6 +499,7 @@ async function runAck(ctx) {
 }
 
 async function ackMode(io, ctx) {
+  if (ctx.env.CLAUDECODE) return out('', 1, 'Usage guard: ack must come from you, not from Claude. Type /credit-guard:ack in Claude Code, or run it in your own terminal.\n');
   const r = await runAck(ctx);
   return r.exitCode ? out('', 1, r.text + '\n') : out(r.text + '\n');
 }
@@ -441,7 +526,7 @@ async function statusMode(io, ctx) {
 // Terminal commands: limit <words…>, limits, continue <session-id> | --all.
 async function commandMode(argv, io, ctx) {
   const lock = (mutate, waitMs) => withLock(ctx, mutate, waitMs);
-  const base = { ...ctx, lock, where: 'terminal', projectDir: io.cwd || process.cwd(), sessionId: null, model: null };
+  const base = { ...ctx, lock, where: 'terminal', projectDir: projectDirFor({ cwd: io.cwd || process.cwd() }), sessionId: null, model: null };
   const send = (r) => (r.exitCode ? out('', r.exitCode, r.text + '\n') : out(r.text + '\n'));
   const cmd = argv[0];
   const words = argv.slice(1);
@@ -450,9 +535,14 @@ async function commandMode(argv, io, ctx) {
     const sessionId = words.find((w) => !w.startsWith('--')) || null;
     return send(runContinue({ ...base, state: readState(ctx.p.state) }, { sessionId, all }));
   }
+  if (cmd === 'doctor') {
+    const r = await doctorReply(ctx, { cwd: base.projectDir });
+    return out(`${r.text}\n`, r.exitCode); // findings are its output, not an error
+  }
+  if (cmd === 'set') return send(runSet(base, words));
   if (cmd === 'off' || cmd === 'on') {
     const all = words.includes('--all');
-    const sessionId = words.find((w) => !w.startsWith('--')) || null;
+    const sessionId = words.find((w) => !w.startsWith('--') && parseDuration(w) === null) || null;
     const run = cmd === 'off' ? runOff : runOn;
     return send(run({ ...base, state: readState(ctx.p.state) }, { sessionId, all, words }));
   }
@@ -477,6 +567,8 @@ async function main(argv, io) {
       log(p.log, `ERROR runtime sync: ${e.code || e.message}`);
     }
   }
+  const proxied = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY'].some((n) => env[n]);
+  const proxy = proxied ? require('./lib/proxy').proxyFor(ENDPOINT, env) : null;
   const tz = env.USAGE_GUARD_TZ || undefined;
   const ctx = {
     env,
@@ -484,9 +576,12 @@ async function main(argv, io) {
     cfg: loadConfig(p.dir),
     now: typeof io.nowMs === 'number' ? io.nowMs : Date.now(),
     version: io.version || ownVersion(__dirname),
-    fetchImpl: io.fetchImpl || fetch,
+    fetchImpl: io.fetchImpl || (proxy ? require('./lib/proxy').makeProxyFetch(proxy) : fetch),
     tokenOpts: { platform: io.platform, keychain: io.keychain },
     fmt: (ms) => formatReset(ms, tz),
+    tz,
+    proxy,
+    notify: io.notify || ((m) => require('./lib/notify').sendNotification(m)),
   };
   switch (argv[0]) {
     case 'hook': return hookMode(io, ctx);
@@ -497,8 +592,10 @@ async function main(argv, io) {
     case 'limits':
     case 'continue':
     case 'off':
+    case 'doctor':
+    case 'set':
     case 'on': return commandMode(argv, io, ctx);
-    default: return out('', 1, 'usage: usage-guard.js limit <meter> <value> [--hard] [--project | --session [id]] | limits | continue <session-id> | continue --all | off <session-id> | off --all | on <session-id> | on --all | status | statusline | hook | ack\n');
+    default: return out('', 1, 'usage: usage-guard.js limit <meter> <value> [--hard] [--project | --session [id]] | limits | continue <session-id> | continue --all | off <session-id> [30m] | off --all [30m] | doctor | set [<name> <value>] | on <session-id> | on --all | status | statusline | hook | ack\n');
   }
 }
 
