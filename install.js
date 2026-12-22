@@ -6,7 +6,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { EVENTS, guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize, hasGuardHook } = require('./lib/settings');
+const { EVENTS, guardCommands, validateShape, planInstall, planUninstall, detectFormat, serialize, hasGuardHook, guardDirOf } = require('./lib/settings');
+const { readJsonObject } = require('./lib/files');
 const { syncRuntime, packageVersion } = require('./lib/runtime');
 
 const NAME = 'claude-credit-guard';
@@ -44,20 +45,25 @@ function readSettings(file) {
   return { text, settings, fmt: detectFormat(text) };
 }
 
+// Returns { config } or { error }. A broken config.json holds limits and the user's own status
+// line, so it is never replaced.
 function readConfig(file) {
-  try {
-    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return c && typeof c === 'object' && !Array.isArray(c) ? c : {};
-  } catch {
-    return {};
-  }
+  const r = readJsonObject(file);
+  return r.why ? { error: `${file} ${r.why}; nothing changed. Fix the file or delete it, then try again.` } : { config: r.raw || {} };
+}
+
+// The config of another guard copy that holds the status line now (manual install and plugin).
+function previousGuard(settings) {
+  const dir = guardDirOf(settings.statusLine);
+  return dir ? readConfig(path.join(dir, 'config.json')).config || {} : undefined;
 }
 
 function backup(loc, text, nowMs, lines) {
   if (text === null) return;
   let file = `${loc.settings}.bak-credit-guard-${stamp(nowMs)}`;
   for (let i = 2; fs.existsSync(file); i++) file = `${loc.settings}.bak-credit-guard-${stamp(nowMs)}-${i}`;
-  fs.writeFileSync(file, text);
+  // settings.json can hold keys (its env block): the copy is for its owner only.
+  fs.writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
   lines.push(`Backed up settings.json to ${file}`);
 }
 
@@ -66,6 +72,8 @@ function install({ env = process.env, srcDir = __dirname, nowMs = Date.now() } =
   const lines = [];
   const cur = readSettings(loc.settings);
   if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
+  const own = readConfig(loc.config);
+  if (own.error) return { exitCode: 1, lines: [`${NAME}: ${own.error}`] };
 
   fs.mkdirSync(loc.installDir, { recursive: true });
   for (const item of COPY) {
@@ -75,7 +83,7 @@ function install({ env = process.env, srcDir = __dirname, nowMs = Date.now() } =
   lines.push(`Copied the guard to ${loc.installDir}`);
 
   const cmds = guardCommands(loc.installDir);
-  const { settings, config } = planInstall(cur.settings, cmds, readConfig(loc.config));
+  const { settings, config } = planInstall(cur.settings, cmds, own.config, { previous: previousGuard(cur.settings) });
   backup(loc, cur.text, nowMs, lines);
   fs.writeFileSync(loc.config, serialize(config, { indent: '  ', eol: '\n' }));
   fs.writeFileSync(loc.settings, serialize(settings, cur.fmt));
@@ -93,8 +101,10 @@ function uninstall({ env = process.env, nowMs = Date.now() } = {}) {
   const lines = [];
   const cur = readSettings(loc.settings);
   if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
+  const own = readConfig(loc.config);
+  if (own.error) return { exitCode: 1, lines: [`${NAME}: ${own.error}`] };
   const cmds = guardCommands(loc.installDir);
-  const settings = planUninstall(cur.settings, cmds, readConfig(loc.config));
+  const settings = planUninstall(cur.settings, cmds, own.config);
   if (cur.text !== null) {
     backup(loc, cur.text, nowMs, lines);
     fs.writeFileSync(loc.settings, serialize(settings, cur.fmt));
@@ -123,11 +133,13 @@ function installPluginStatusline({ env = process.env, dataDir, srcDir = __dirnam
   const lines = [];
   const cur = readSettings(loc.settings);
   if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
+  const config = path.join(dataDir, 'config.json');
+  const own = readConfig(config);
+  if (own.error) return { exitCode: 1, lines: [`${NAME}: ${own.error}`] };
 
   syncRuntime(srcDir, dataDir, packageVersion(srcDir));
-  const config = path.join(dataDir, 'config.json');
   const cmds = guardCommands(dataDir);
-  const plan = planInstall(cur.settings, cmds, readConfig(config), { hooks: false });
+  const plan = planInstall(cur.settings, cmds, own.config, { hooks: false, previous: previousGuard(cur.settings) });
   backup(loc, cur.text, nowMs, lines);
   fs.writeFileSync(config, serialize(plan.config, { indent: '  ', eol: '\n' }));
   fs.writeFileSync(loc.settings, serialize(plan.settings, cur.fmt));
@@ -151,7 +163,9 @@ function uninstallPluginStatusline({ env = process.env, dataDir, nowMs = Date.no
   const cur = readSettings(loc.settings);
   if (cur.error) return { exitCode: 1, lines: [`${NAME}: settings.json ${cur.error}; nothing changed.`] };
   const configFile = path.join(dataDir, 'config.json');
-  const config = readConfig(configFile);
+  const own = readConfig(configFile);
+  if (own.error) return { exitCode: 1, lines: [`${NAME}: ${own.error}`] };
+  const { config } = own;
   const cmds = guardCommands(dataDir);
   if (cur.text !== null && cur.settings.statusLine && cur.settings.statusLine.command === cmds.statusline) {
     backup(loc, cur.text, nowMs, lines);

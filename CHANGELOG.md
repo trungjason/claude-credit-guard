@@ -3,6 +3,41 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-22
+
+> **After updating, type `/reload-plugins` in every session that was open during the update.**
+
+### Added
+
+- **`/credit-guard:doctor`** says whether the guard is really protecting this session, and what to fix if not.
+- **`/credit-guard:off 30m`** (or `2h`, `1d`): a pause that ends by itself.
+- **An early warning** within 10 points of a limit, with the time you'll reach it at the current pace.
+- **`/credit-guard:set`** changes settings, including `notify on` for a desktop notification when work stops.
+- **A new status line**: the model name, bars and reset times. `/credit-guard:set style plain` brings the old one back.
+- The guard reads usage through a company proxy (`HTTPS_PROXY`, `NO_PROXY`).
+
+### Security
+
+- **Claude could loosen the guard.** `limit … off`, a higher limit and `ack` worked from Claude's own shell, and a made-up typed command could be fed to the hook. These are now refused, as are edits to the guard's files and settings that switch it off. This is best effort: see "How the guard works".
+- **A cloned repo could switch the guard off** for that repo with a deeply nested `.claude/credit-guard.json`, and could put its own text into messages. The file is now size-limited and its text is never repeated.
+- `USAGE_GUARD_OFF` is mentioned once per session, as a repo's settings file can set it too.
+- Backups of `settings.json` are readable by their owner only. The usage request never follows a redirect.
+
+### Fixed
+
+- **A `config.json` with a typo, or saved with a byte-order mark, dropped every limit without a word,** and the next `limit` command erased the rest. A byte-order mark is now fine, a broken file is reported, and no command overwrites it. The same goes for the project file.
+- **An idle window could hide real usage** by replacing a newer figure with an old one, or cause a false stop after a reset.
+- After a limit reset, sessions that had been continued past a limit are stopped by it again.
+- A credit budget of $0.50 or less stopped all work before anything was spent.
+- One early warning hid every later one in that session.
+- A clock moved back, or a very long `Retry-After`, could stop the guard reading usage for that long.
+- `limit` commands run at the same moment could lose one.
+- A session's own limits or pause could disappear after 50 newer sessions.
+- `--session <id>` failed for an id that starts with a digit.
+- `--project` from a subfolder now uses the repo root.
+- Going from the manual install to the plugin kept a broken status line.
+- Sessions on Bedrock, Vertex AI or Foundry are no longer stopped by your plan's limits, and an API key in the environment is pointed out.
+
 ## [0.5.0] - 2026-12-09
 
 > **After updating, type `/reload-plugins` in every session that was open during the update.** Older sessions keep asking the usage address every minute.

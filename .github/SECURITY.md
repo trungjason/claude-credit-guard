@@ -25,9 +25,9 @@ This is a one-person project maintained in spare time, so these are best-effort 
 
 These are in scope:
 
-- The token being sent anywhere other than `https://api.anthropic.com/api/oauth/usage`, or being printed, logged, stored or refreshed.
+- The token being sent anywhere other than `https://api.anthropic.com/api/oauth/usage`, or being printed, logged, stored or refreshed. Through a proxy, being readable by the proxy counts.
 - An install, uninstall or status-line change that loses or corrupts `settings.json` without a backup.
 - Running code that isn't part of this repo, for example through the status-line passthrough, other than the command the user configured.
-- A way to switch the guard off without the user's knowledge.
+- A way to switch the guard off without the user's knowledge, including by Claude itself or by a cloned repo. The checks on Claude's own tool calls are best effort: a plain command or file edit that gets past them is in scope, a script written to hide what it does is a known limit.
 
 Out of scope: Anthropic's endpoint itself, Claude Code itself, and the guard's documented limits (see "What it can't do" in the README).

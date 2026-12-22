@@ -34,7 +34,14 @@ function fakeFetch(bodyFn) {
 }
 
 const hookIn = (event, session = 's1') => JSON.stringify({ hook_event_name: event, session_id: session });
-const run = (mode, { env, stdin = '', nowMs = NOW, fetchImpl }) => main([mode], { stdin, env, nowMs, fetchImpl, platform: 'linux' });
+// These tests read the plain status line; the default look has its own in features.test.js.
+function plainStyle(env) {
+  const file = path.join(env.USAGE_GUARD_DIR, 'config.json');
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  fs.writeFileSync(file, JSON.stringify({ ...c, statusline_style: 'plain' }));
+}
+const run = async (mode, { env, stdin = '', nowMs = NOW, fetchImpl }) => (mode === 'statusline' ? plainStyle(env) : null) || main([mode], { stdin, env, nowMs, fetchImpl, platform: 'linux' });
 const at96 = () => { const b = fixture(); b.seven_day.utilization_precise = 96; return b; };
 
 test('formatReset', () => {
@@ -152,7 +159,7 @@ test('statusline prints usage', async () => {
 
 test('statusline uses rate_limits', async () => {
   const { env, dir } = setup();
-  const stdin = JSON.stringify({ rate_limits: { seven_day: { used_percentage: 97, resets_at: Math.floor((NOW + 1e6) / 1000) } } });
+  const stdin = JSON.stringify({ rate_limits: { seven_day: { used_percentage: 97, resets_at: Date.parse('2026-12-07T09:00:00Z') / 1000 } } });
   const r = await run('statusline', { env, stdin, fetchImpl: fakeFetch(fixture) });
   assert.ok(r.stdout.startsWith('⛔ STOPPED · '), r.stdout);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).statuslineSeen, true);
@@ -662,7 +669,8 @@ test('review C1: continue past an ask line and then the default stop on one mete
   const f = fakeFetch(() => { const b = fixture(); b.seven_day.utilization_precise = pct; return b; });
   assert.ok(json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).reason);
   await run('hook', { env, stdin: typed('/credit-guard:continue'), fetchImpl: f });
-  assert.equal((await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })).stdout, '');
+  // Not stopped: only told, once, that the next stop is near.
+  assert.deepEqual(json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), fetchImpl: f })), { systemMessage: 'Usage guard: weekly limit at 91.0%, near the 95% stop.' });
   pct = 96;
   const t = NOW + 31e3;
   assert.match(json(await run('hook', { env, stdin: hookIn('UserPromptSubmit', 's1'), nowMs: t, fetchImpl: f })).reason, /stop at 95%/);
@@ -791,9 +799,10 @@ test('"hard" without dashes works like --hard', async () => {
 });
 
 // --- 0.5.0: headroom-paced refresh ---
-const slIn = (pct, extra = {}) => JSON.stringify({ ...extra, rate_limits: {
-  five_hour: { used_percentage: pct, resets_at: Math.floor((NOW + 4e6) / 1000) },
-  seven_day: { used_percentage: pct, resets_at: Math.floor((NOW + 4e6) / 1000) } } });
+// The reset times are the fixtures' own: both sources describe the same windows.
+const slIn = (pct, extra = {}, r5 = '2026-12-02T07:00:00Z') => JSON.stringify({ ...extra, rate_limits: {
+  five_hour: { used_percentage: pct, resets_at: Date.parse(r5) / 1000 },
+  seven_day: { used_percentage: Math.max(pct, 34), resets_at: Date.parse('2026-12-07T09:00:00Z') / 1000 } } });
 const defaultSetup = () => { const s = setup(); fs.writeFileSync(path.join(s.dir, 'config.json'), '{}'); return s; };
 const readLog = (dir) => { try { return fs.readFileSync(path.join(dir, 'usage-guard.log'), 'utf8'); } catch { return ''; } };
 
@@ -844,7 +853,7 @@ async function projectLineCalls(withLine) {
     fs.writeFileSync(path.join(projectDir, '.claude', 'credit-guard.json'), '{"limits": {"fable": {"ask": 25}}}');
   }
   const f = fakeFetch(limitsBody);
-  const sl = slIn(20, { session_id: 's1', model: fable, workspace: { project_dir: projectDir } });
+  const sl = slIn(20, { session_id: 's1', model: fable, workspace: { project_dir: projectDir } }, '2026-12-03T07:00:00Z');
   await run('statusline', { env, stdin: sl, fetchImpl: f });
   await run('statusline', { env, stdin: sl, nowMs: NOW + 30e3, fetchImpl: f });
   await run('hook', { env, stdin: evIn('PreToolUse', 's1', { cwd: projectDir }), nowMs: NOW + 61e3, fetchImpl: f });

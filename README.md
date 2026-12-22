@@ -51,7 +51,7 @@ Then run `/reload-plugins` (or restart), and set your limits with a few question
 /credit-guard:setup
 ```
 
-To see usage under the prompt, add `/credit-guard:statusline on`. It shows something like `5h 41%/80 · wk 52% · fable 27%/50`, where `/80` is your nearest limit.
+To see usage under the prompt, add `/credit-guard:statusline on`. It shows something like `Opus 5.6 │ 5h ███░░░░░ 41%/80 ↻ 14:00 │ wk ████░░░░ 52% ↻ Fri 10:00`, where `/80` is your nearest limit and `↻` the reset time. `/credit-guard:set` hides parts or brings back plain text.
 
 Can't use plugins? See [docs/manual-install.md](docs/manual-install.md).
 
@@ -77,9 +77,9 @@ The guard blocks the next prompt or tool call and Claude Code ends the turn. Not
 - **Credit stops** are always hard. After checking a tripwire stop, type `/credit-guard:ack`.
 - **A model limit** also lets you switch model with `/model`.
 
-- **Any stop:** `/credit-guard:off` switches the guard off in this session until `/credit-guard:on` (`--all`: in every session).
+- **Any stop:** `/credit-guard:off` switches the guard off in this session until `/credit-guard:on` (`--all`: in every session). `/credit-guard:off 30m` ends by itself.
 
-A typed `/credit-guard:limit`, `:limits`, `:continue`, `:off`, `:on` or `:ack` is answered by the guard itself, so it works while work is stopped and uses no usage. After updating the guard, type `/reload-plugins` in sessions that were already open.
+A typed `/credit-guard:limit`, `:limits`, `:continue`, `:off`, `:on`, `:ack`, `:doctor` or `:set` is answered by the guard itself, so it works while work is stopped and uses no usage. After updating the guard, type `/reload-plugins` in sessions that were already open.
 
 ## Commands
 
@@ -91,7 +91,9 @@ The same words work after `/credit-guard:` in Claude Code, and after `node <inst
 | `limit <meter> off [--hard] [--project \| --session]` | Removes a limit. `limit 5h off --hard` turns a default 95% stop off. |
 | `limits` | Shows each meter's usage, the limits that apply here and where each was set. |
 | `continue` | Uses the rest after an ask or default stop, in this session (see above). In a terminal: `continue <session-id>`, or `continue --all`. |
-| `off [--all]`, `on [--all]` | Switches the guard off in this session (or everywhere) until `on`. In a terminal: `off <session-id>` or `off --all`. |
+| `off [30m] [--all]`, `on [--all]` | Switches the guard off in this session (or everywhere) for that long, or until `on`. In a terminal: `off <session-id>` or `off --all`. |
+| `doctor` | Says whether the guard is really protecting you, and what to fix if not. |
+| `set [<name> <value>]` | Settings: `notify on` for a desktop notification at a stop, `heads-up 10` for the early warning, and the status line's look. |
 | `setup` | Guided setup, in Claude Code only. |
 | `status` | Everything the guard sees, as JSON. |
 | `statusline on\|off` | Adds or removes the status line. |
@@ -99,7 +101,7 @@ The same words work after `/credit-guard:` in Claude Code, and after `node <inst
 
 Scopes: no flag means everywhere; `--project` means this repo; `--session` means this session only.
 
-Not sure what is set? Type `/credit-guard:limits`. Every setting, file and variable is listed in [docs/reference.md](docs/reference.md).
+Not sure what is set? Type `/credit-guard:limits`. Not sure it works? `/credit-guard:doctor`. Every setting, file and variable is listed in [docs/reference.md](docs/reference.md).
 
 ## Plans
 
@@ -113,7 +115,7 @@ Reports from other plans and systems are welcome. Please open an issue.
 ## FAQ
 
 **Is my login token safe?**
-The guard reads the token Claude Code already keeps on your machine and sends it only to Anthropic's usage address. It never prints, logs, stores or refreshes it. The plugin declares that one host (`api.anthropic.com`) in its manifest. See [SECURITY.md](.github/SECURITY.md).
+The guard reads the token Claude Code already keeps on your machine and sends it only to Anthropic's usage address, encrypted end to end even through a company proxy. It never prints, logs, stores or refreshes it. The plugin declares that one host (`api.anthropic.com`) in its manifest. See [SECURITY.md](.github/SECURITY.md).
 
 **What happens when the guard can't read my usage?**
 Hard limits stop when the last known figure was within 10 points of the limit. Ask limits let work continue and warn once. Details in [docs/how-it-works.md](docs/how-it-works.md).
