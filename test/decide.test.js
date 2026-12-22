@@ -449,11 +449,18 @@ test('a pass survives reset-time jitter and ends with a new window (Review Focus
   assert.equal(decide(next, cfg, NOW, fmt, viewOf(next, [ask('five_hour', 80)], pass)).stop, 'ask');
 });
 
-test('an ask line never stops on missing data', () => {
+test('with usage unreadable, an ask line stops only on what the running window had already reached (0.7.0)', () => {
   const s = off(defaultState()); s.lastError = 'timeout'; s.lastKnown.five_hour = { pct: 99, resetsAt: NOW + 1e6, at: NOW - 9e6 };
-  const d = decide(s, cfg, NOW, fmt, viewOf(s, [ask('five_hour', 80)]));
-  assert.equal(d.verdict, 'allow');
-  assert.match(d.warn, /usage data unavailable/);
+  const line = (v) => viewOf(s, [ask('five_hour', v)]);
+  const d = decide(s, cfg, NOW, fmt, line(80));
+  assert.equal(d.stop, 'ask');
+  assert.match(d.message, /last seen at 99\.0%.*can't be read now \(timeout\)/);
+  for (const lk of [{ pct: 79, resetsAt: NOW + 1e6, at: NOW - 9e6 }, { pct: 99, resetsAt: NOW - 1, at: NOW - 9e6 }]) {
+    s.lastKnown.five_hour = lk;
+    const a = decide(s, cfg, NOW, fmt, line(80));
+    assert.equal(a.verdict, 'allow');
+    assert.match(a.warn, /usage data unavailable/);
+  }
 });
 
 test('an unreadable model meter with an ask line joins the warning', () => {
