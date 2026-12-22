@@ -3,6 +3,39 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-22
+
+> **After updating, type `/reload-plugins` in every session that was open during the update.**
+
+### Changed
+
+- **The reply to a `limit` command now says what the next prompt will really do.** It is worked out by the same code that stops work, so it takes into account a pause, `continue`, other limits, the session's model, Bedrock and the like, and figures that can't be read.
+- **A limit you set again after `continue` applies again,** in every session. Before, a lower or equal limit was ignored until the reset.
+- **An ask limit now also stops when usage can't be read,** if the last figure of the running window had already reached it. `continue` works as usual.
+- The built-in 95% stop is no longer called a hard stop, because `continue` gets past it.
+- A session budget says how much is used and left.
+
+### Added
+
+- Notes when a limit can't do what you expect: another limit comes first, a budget is already spent or larger than what is left, credits are off, or the number is very low (`8` instead of `80`).
+- `limits` and `doctor` mark each limit that is stopping work now, was passed with `continue`, or is never reached.
+- The early warning covers credit budgets and session budgets. For a low limit it starts at half of it.
+- More ways to write a limit: `80 %`, `5h=80`, `80 5h`, `5hour 80`, `credits 1,000`. A misspelt name gets a suggestion.
+- `off` accepts `30 m`, `45 minutes` and `1.5h`. `set` accepts `yes`, `no` and `5%`.
+- In `config.json` and the project file, `"5h": 80` and `"80%"` work.
+- A launch variable the guard doesn't know, such as `USAGE_GUARD_LIMIT_5H`, is pointed out.
+
+### Fixed
+
+- **A new session budget set after `continue` never stopped anything** until the reset.
+- After a window ended, replies and `limits` still showed its old figure.
+- `continue` past two limits gave one reset time for both.
+- 49.6% was shown as 50% next to a 50% limit that hadn't been reached.
+- The status line showed your 99% limit when the built-in 95% stop came first.
+- A credit budget was left out of `limits` while credits are off, or listed above "No limits set".
+- `off 30` suggested `off --all`, which is more than was asked.
+- Amounts under one cent were accepted and shown as $0.00.
+
 ## [0.6.0] - 2026-12-22
 
 > **After updating, type `/reload-plugins` in every session that was open during the update.**

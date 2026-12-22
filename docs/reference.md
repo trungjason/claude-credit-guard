@@ -11,6 +11,8 @@
 | A model's weekly limit | its name, for example `fable` | Percent. Only meters your account reports are accepted. |
 | Usage credits | `credits` | Dollars a month (`35` or `$35`). `0` means stop at the first cent (the tripwire). Everywhere only, always hard. |
 
+Also accepted: `5h=80`, `80 5h`, `80 %` and `1,000`. Set one limit per command.
+
 `off` removes a limit. On a credits-on account, `limit 5h off --hard` and `limit week off --hard` turn the default 95% stops off, and `limit credits off` turns credit protection off.
 
 ## Scopes
@@ -31,9 +33,9 @@ In Claude Code type `/credit-guard:<command>`. In a terminal run `node <install 
 | Command | What it does |
 |---|---|
 | `limit <meter> <number\|off> [--hard] [--project \| --session [id]]` | Sets or removes a limit. |
-| `limits` | Lists each meter, its usage, every limit that applies here and where it was set, and any problems in the files. |
+| `limits` | Lists each meter, its usage, every limit that applies here and where it was set, and any problems in the files. A limit can be marked `stopping now`, `passed with continue` or `never reached` (a hard stop comes first). |
 | `continue` | Uses the rest after an ask stop or a default 95% stop, in this session. In a terminal: `continue <session-id>` or `continue --all`. |
-| `off [30m] [--all]` | Switches the guard off in this session (`--all`: in every session) until `on`, or for the length given (`30m`, `2h`, `1h30m`, `1d`; at most 7 days). In a terminal: `off <session-id>` or `off --all`; refused from Claude Code's own shell tool. |
+| `off [30m] [--all]` | Switches the guard off in this session (`--all`: in every session) until `on`, or for the length given (`30m`, `2h`, `1h30m`, `1.5h`, `1d`; at most 7 days). In a terminal: `off <session-id>` or `off --all`; refused from Claude Code's own shell tool. |
 | `on [--all]` | Switches the guard back on. In a terminal: `on <session-id>` or `on --all`. |
 | `doctor` | Says whether the guard is protecting this session, and lists what to fix. In a terminal it exits with 1 when something needs fixing. |
 | `set` | Lists the settings. |
@@ -57,6 +59,8 @@ With `CLAUDE_CONFIG_DIR` set, replace `~/.claude` with that folder. Stop message
 ```json
 { "limits": { "5h": { "ask": 80, "hard": 95 }, "fable": { "ask": 50 }, "credits": { "hard": 35 } } }
 ```
+
+A plain number works too: `"5h": 80` is an ask limit, `"credits": 35` the monthly budget.
 
 **`<project>/.claude/credit-guard.json`:** the same `limits` shape, without `credits` and without `"off"`. Commit it to share a limit with a team, or git-ignore it. A broken file is ignored with one warning naming it, and `limit --project` won't overwrite it. From a subfolder, the file at the repo root is used.
 

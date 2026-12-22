@@ -30,7 +30,7 @@ Help the user set their usage limits in a few questions. Keep every message shor
    node "${CLAUDE_PLUGIN_DATA}/usage-guard.js" limit fable 50 --project
    ```
 
-   Add `--hard` only if the user wants a stop that can't be continued. Show each command's output.
+   Add `--hard` only if the user wants a stop that can't be continued. Show each command's output. If it says the next prompt will stop, or that another limit comes first, tell the user and ask whether that is what they want.
 
    You can only add or tighten limits. Anything that allows more than now (a higher number, `off`, a monthly credit budget) must come from the user: give them the exact line to type, for example `/credit-guard:limit credits 35`, and wait for them to say it's done. If a command answers that it must come from the user, pass on the line it shows.
 

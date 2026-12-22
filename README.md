@@ -66,13 +66,13 @@ Each is one command, typed in Claude Code. Change the numbers to taste.
 - **A tighter limit for one repo.** `/credit-guard:limit 5h 60 --project`. It is saved in the repo's `.claude/credit-guard.json`: commit it to share it with your team, or git-ignore it.
 - **One unattended run.** Set it when you start: `USAGE_GUARD_LIMIT="5h 80" claude -p "…"`
 
-Limits never override each other. A project or session limit can add an earlier stop, but it can't lift one set elsewhere.
+Limits never override each other. A project or session limit can add an earlier stop, but it can't lift one set elsewhere. Each reply tells you if the next prompt will stop, or if another limit comes first.
 
 ## When a limit is reached
 
 The guard blocks the next prompt or tool call and Claude Code ends the turn. Nothing is lost. The message says which limit, where it was set, when it resets, and what to type to go on.
 
-- **Ask limits** (the default) stop and ask. Type `/credit-guard:continue` to use the rest in this session, until that limit resets. Other sessions stay stopped. The same works for the default 95% stops. From a terminal: the stop message prints the exact command, `node "…/usage-guard.js" continue <session-id>`.
+- **Ask limits** (the default) stop and ask. Type `/credit-guard:continue` to use the rest in this session, until that limit resets or you set it again. Other sessions stay stopped. The same works for the default 95% stops. From a terminal: the stop message prints the exact command, `node "…/usage-guard.js" continue <session-id>`.
 - **Hard limits** (`--hard`) can't be continued. Raise or remove the limit with `/credit-guard:limit`, or wait for the reset.
 - **Credit stops** are always hard. After checking a tripwire stop, type `/credit-guard:ack`.
 - **A model limit** also lets you switch model with `/model`.
@@ -118,7 +118,7 @@ Reports from other plans and systems are welcome. Please open an issue.
 The guard reads the token Claude Code already keeps on your machine and sends it only to Anthropic's usage address, encrypted end to end even through a company proxy. It never prints, logs, stores or refreshes it. The plugin declares that one host (`api.anthropic.com`) in its manifest. See [SECURITY.md](.github/SECURITY.md).
 
 **What happens when the guard can't read my usage?**
-Hard limits stop when the last known figure was within 10 points of the limit. Ask limits let work continue and warn once. Details in [docs/how-it-works.md](docs/how-it-works.md).
+Hard limits stop when the last known figure was within 10 points of the limit. Ask limits stop when the last known figure had already reached them, and otherwise warn once. Details in [docs/how-it-works.md](docs/how-it-works.md).
 
 **Can it stop a reply halfway?**
 No. A reply with no tool calls can run past a limit, which is why the default stops are at 95%. More in [docs/how-it-works.md](docs/how-it-works.md).
