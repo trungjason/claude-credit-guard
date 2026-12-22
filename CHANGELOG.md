@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - **The reply to a `limit` command now says what the next prompt will really do.** It is worked out by the same code that stops work, so it takes into account a pause, `continue`, other limits, the session's model, Bedrock and the like, and figures that can't be read.
-- **A limit you set again after `continue` applies again,** in every session. Before, a lower or equal limit was ignored until the reset.
+- **A limit you set again after `continue` applies again,** in every session it covers. Before, a lower or equal limit was ignored until the reset.
 - **An ask limit now also stops when usage can't be read,** if the last figure of the running window had already reached it. `continue` works as usual.
 - The built-in 95% stop is no longer called a hard stop, because `continue` gets past it.
 - A session budget says how much is used and left.

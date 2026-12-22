@@ -274,7 +274,9 @@ async function typedCommand(ctx, ev, typed) {
   } else {
     let state = readState(ctx.p.state);
     state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
-    r = runLimit({ ...base, state, model: modelOf(state, sid) }, parseLimitCommand(typed.words));
+    // As in evaluate: with no model recorded, the transcript names it.
+    const id = modelOf(state, sid) || !ev.transcript_path ? null : lastModel(ev.transcript_path);
+    r = runLimit({ ...base, state, model: modelOf(state, sid) || (id ? { id, name: null } : null) }, parseLimitCommand(typed.words));
   }
   if (IGNORES_WORDS.has(typed.cmd) && typed.words.length) r = { ...r, text: `${r.text}\n${aboutExtraWords(ctx, typed)}` };
   log(ctx.p.log, `COMMAND ${typed.cmd} ${typed.words.join(' ')} -> ${r.exitCode}`);
