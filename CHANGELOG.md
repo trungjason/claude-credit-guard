@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - 49.6% was shown as 50% next to a 50% limit that hadn't been reached.
 - The status line showed your 99% limit when the built-in 95% stop came first.
 - A credit budget was left out of `limits` while credits are off, or listed above "No limits set".
+- Your own status line could disappear for a moment when its command doesn't read its input.
 - `off 30` suggested `off --all`, which is more than was asked.
 - Amounts under one cent were accepted and shown as $0.00.
 
