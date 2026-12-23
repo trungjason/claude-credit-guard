@@ -737,7 +737,7 @@ test('a bare typed limit (picked from autocomplete) shows the limits and how to 
 test('a bad typed limit gives an example you can type', async () => {
   const { env, f } = setup9();
   const out = json(await run('hook', { env, stdin: typed('/credit-guard:limit week'), fetchImpl: f }));
-  assert.match(out.reason, /Example: \/credit-guard:limit 5h 80/);
+  assert.match(out.reason, /Example: \/credit-guard:limit week 80/);
 });
 
 test('the guard\'s other commands are answered while stopped, not swallowed by the stop', async () => {

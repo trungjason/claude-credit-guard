@@ -10,7 +10,9 @@ Claude Code runs the guard at these points:
 - before and after each tool call (`PreToolUse`, `PostToolUse`), subagents included;
 - when a session starts and when you switch model (`SessionStart`, `PostModelSwitch`), only to note which model the session uses. These never block.
 
-**Early warning.** Within 10 points of a limit the guard says so once, with the time you'll reach it at the pace of the last hour. `/credit-guard:set heads-up 5` changes the distance, `off` switches it off.
+**Early warning.** Within 10 points of a limit the guard says so once, with the time you'll reach it at the pace of the last hour. `/credit-guard:set heads-up 5` changes the distance, `off` switches it off. For a low limit the warning starts at half of it. Credit budgets and session budgets get one too.
+
+**What a reply promises.** After a `limit` command the guard makes the same decision the next prompt will get, and says the result: whether that prompt will stop, and if not, what keeps the limit from acting. It shows at most two notes. The next prompt can still differ if usage changes in between.
 
 When a limit is reached, the guard blocks the prompt or tool call and ends the turn. The message says which limit was reached, where it was set and when it resets.
 
@@ -53,7 +55,7 @@ Every limit that applies is checked, and none overrides another. The first one u
 
 ## Continue
 
-`/credit-guard:continue` lets one session past the ask limits it has reached, and past the built-in 95% stops, until that meter resets. A higher ask limit still stops later. Hard limits you set with `--hard`, credit stops and "can't confirm usage" stops are never passed. A new window is detected when the reset time moves by more than 5 minutes.
+`/credit-guard:continue` lets one session past the ask limits it has reached, and past the built-in 95% stops, until that meter resets. A higher ask limit still stops later, and an ask limit or session budget you set again applies again. Hard limits you set with `--hard`, credit stops and "can't confirm usage" stops are never passed. A new window is detected when the reset time moves by more than 5 minutes.
 
 `/credit-guard:off` switches the guard off in this session, whatever stopped it; `/credit-guard:off --all` does so in every session. It lasts until `/credit-guard:on` (or `on --all`). The status line shows `guard off`, and with `--all` every session is reminded once.
 
@@ -75,15 +77,15 @@ The guard's figures are for your subscription login. On Amazon Bedrock, Google V
 ## When usage can't be read
 
 - **Hard limits** stop when the last known figure was within 10 points of the limit (`unconfirmed_margin`), because the guard can't confirm you're still under. If the login token is missing or expired, they stop only at the limit itself: a stopped session never refreshes the token, so stopping earlier could lock you out for days.
-- **Ask limits** let work continue and warn once per session. They are for pacing, so a data gap must not stop work.
-- **Model limits** depend on the usage address alone. While it is down, they don't stop.
+- **Ask limits** stop when the last figure of the window that is still running had already reached them: usage only rises within a window. The message gives that figure, and `continue` works. Otherwise they let work continue and warn once per session. If Anthropic resets your limits early while usage can't be read, you may have to type `continue` once.
+- **Model limits** depend on the usage address alone. While it is down, an ask limit works as above and a hard one follows the hard-limit rule.
 - **Credits.** Credits are spent only once a plan meter is used up. So while the status line is fresh, both plan meters are at or under 90%, and neither has gone above 90% since the last credit reading, the guard keeps using that reading's figure: the tripwire stays on and the status line shows the figure with its age, for example `credits $12.50/$40.00 (12m ago)`. Otherwise, if the credit spend can't be read, the tripwire pauses and the guard warns. With a credit budget set, it stops near the plan limit (98%, or 100% with a token problem) rather than spend blind.
 
 ## Defaults
 
 With nothing set:
 
-- **Credits on** (or not known yet): hard stops at 95% of the 5-hour and weekly limits, and a tripwire that stops at once if a credit is spent. To carry on after a tripwire stop, type `/credit-guard:ack`. `/credit-guard:continue` passes a 95% stop for the session; the tripwire still applies.
+- **Credits on** (or not known yet): stops at 95% of the 5-hour and weekly limits, and a tripwire that stops at once if a credit is spent. To carry on after a tripwire stop, type `/credit-guard:ack`. `/credit-guard:continue` passes a 95% stop for the session; the tripwire still applies.
 - **Credits off:** no stops. The first prompt shows a note pointing to `/credit-guard:setup`.
 
 A credit budget above $0, or `limit credits off`, drops the two default 95% stops. `limit 5h off --hard` drops one of them.

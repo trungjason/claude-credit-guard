@@ -62,3 +62,12 @@ test('F4: Windows passthrough uses Git Bash when it can be found', () => {
   assert.equal(pickShell({}, 'win32', () => false), true);
   assert.equal(pickShell({}, 'linux', () => true), true);
 });
+
+test('a status line command that does not read its input is still shown', () => {
+  // The input can't be delivered in full, which the system reports as a broken pipe.
+  assert.equal(runPassthrough('echo mine', 'x'.repeat(4e6), 10000), 'mine');
+  const spawned = (code, status) => () => ({ error: Object.assign(new Error(code), { code }), status, stdout: 'mine\n' });
+  assert.equal(runPassthrough('x', '', 1000, spawned('EPIPE', 0)), 'mine');
+  assert.equal(runPassthrough('x', '', 1000, spawned('EPIPE', 1)), null);
+  assert.equal(runPassthrough('x', '', 1000, spawned('ETIMEDOUT', null)), null);
+});

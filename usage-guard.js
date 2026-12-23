@@ -8,17 +8,17 @@ const path = require('path');
 const { loadConfig, paths, ENDPOINT } = require('./lib/config');
 const { readState, writeState, tryLock, log } = require('./lib/state');
 const { parseEndpoint, parseStatusline, parseStatuslineMeta, readToken, fetchUsage } = require('./lib/sources');
-const { applyReading, ack, effectiveWindow, needsRefresh, linePassed, decide, defaultView, dollars, capMode, ackCommand } = require('./lib/decide');
-const { formatReset, blockOutput, statusLineText } = require('./lib/format');
-const { prune, hasCaps, sessionLimits, updateSession, sessionVerdict, recordStop, recordModel, modelOf, modelFromHook, pausedFor } = require('./lib/session');
+const { applyReading, ack, effectiveWindow, needsRefresh, linePassed, decide, defaultView, dollars, capMode, capStop, ackCommand } = require('./lib/decide');
+const { formatReset, blockOutput, statusLineText, shownPct } = require('./lib/format');
+const { prune, hasCaps, sessionLimits, updateSession, sessionVerdict, sessionSummary, recordStop, recordModel, modelOf, modelFromHook, pausedFor } = require('./lib/session');
 const { buildView, parseLaunch, globalLimits } = require('./lib/limits');
 const { projectDirFor, readProjectLimits } = require('./lib/project');
 const { lastModel } = require('./lib/transcript');
-const { label, meterOf } = require('./lib/meters');
+const { label, meterOf, normalizeMeter } = require('./lib/meters');
 const { cloudProvider, otherLogin } = require('./lib/billing');
 const { protectedCall } = require('./lib/protect');
 const { pluginEnv, syncRuntime, packageVersion, ownVersion, compareVersions } = require('./lib/runtime');
-const { parseTyped, parseLimitCommand, runLimit, runLimits, runContinue, runOff, runOn, runSet, parseDuration, continueCommand } = require('./lib/commands');
+const { parseTyped, parseLimitCommand, runLimit, runLimits, runContinue, runOff, runOn, runSet, parseDuration, tidyDurations, continueCommand } = require('./lib/commands');
 const { headsUp } = require('./lib/pace');
 // The hook runs twice per tool call, so what most calls don't use (the proxy, the doctor, the
 // status line, notifications) is loaded where it's needed.
@@ -209,7 +209,7 @@ async function limitsReply(ctx, base, sid) {
 
 // Messages say "Example: limit 5h 80", which is the terminal form. Typed in Claude Code it
 // needs the /credit-guard: prefix, or it goes to Claude as a plain prompt.
-const typedForm = (text) => text.replace(/Example: limit /g, 'Example: /credit-guard:limit ');
+const typedForm = (text) => text.replace(/(Example: |^)limit /gm, '$1/credit-guard:limit ');
 
 // True when settings.json also runs the manual install's hook next to this copy.
 function manualInstallToo(ctx) {
@@ -232,7 +232,17 @@ async function doctorReply(ctx, ev) {
     cloud: cloudProvider(ctx.env), login: otherLogin(ctx.env), proxy: ctx.proxy && require('./lib/proxy').describeProxy(ctx.proxy),
     version: ctx.version, newest: newer ? e.state.newestVersion : null, twoGuards: manualInstallToo(ctx),
     inSession: ctx.where === 'hook',
+    decision: e.d.verdict === 'block' ? { ...e.d, message: e.d.message + wayOut(ctx, e) } : e.d,
   });
+}
+
+// Words after a command that takes none: an option it doesn't have here, or a message.
+function aboutExtraWords(ctx, { cmd, words }) {
+  if (cmd === 'continue' && words.length === 1) {
+    if (words[0] === '--all') return `Typed here, continue is for only this session. For every stopped one, run ${continueCommand(ctx.env, '--all')} in a terminal.`;
+    if (normalizeMeter(words[0])) return 'It takes no meter name: it covers every limit that stopped this session.';
+  }
+  return 'The text after the command was not sent to Claude. Send it as its own message.';
 }
 
 const IGNORES_WORDS = new Set(['continue', 'ack', 'limits', 'doctor']);
@@ -264,15 +274,19 @@ async function typedCommand(ctx, ev, typed) {
   } else {
     let state = readState(ctx.p.state);
     state = await refreshIfNeeded(state, ctx.cfg, ctx.p, ctx.now, ctx.fetchImpl, false, ctx.tokenOpts);
-    r = runLimit({ ...base, state, model: modelOf(state, sid) }, parseLimitCommand(typed.words));
+    // As in evaluate: with no model recorded, the transcript names it.
+    const id = modelOf(state, sid) || !ev.transcript_path ? null : lastModel(ev.transcript_path);
+    r = runLimit({ ...base, state, model: modelOf(state, sid) || (id ? { id, name: null } : null) }, parseLimitCommand(typed.words));
   }
-  if (IGNORES_WORDS.has(typed.cmd) && typed.words.length) r = { ...r, text: `${r.text}\nThe text after the command was not sent to Claude. Send it as its own message.` };
+  if (IGNORES_WORDS.has(typed.cmd) && typed.words.length) r = { ...r, text: `${r.text}\n${aboutExtraWords(ctx, typed)}` };
   log(ctx.p.log, `COMMAND ${typed.cmd} ${typed.words.join(' ')} -> ${r.exitCode}`);
   return out(JSON.stringify(blockOutput('UserPromptSubmit', typedForm(r.text), { answered: true })));
 }
 
 function launchWarnings(invalid) {
-  return invalid.map((x) => (x.name === 'USAGE_GUARD_LIMIT'
+  return invalid.map((x) => (x.unknown
+    ? `Usage guard: ${x.name} isn't a setting, so it is ignored. To set limits at launch: USAGE_GUARD_LIMIT="5h 80, week 90".`
+    : x.name === 'USAGE_GUARD_LIMIT'
     ? `Usage guard: ignoring "${x.value}" in USAGE_GUARD_LIMIT (example: USAGE_GUARD_LIMIT="5h 80, week 90").`
     : `Usage guard: ignoring ${x.name}=${x.value} (must be a number above 0 and at most 100).`));
 }
@@ -412,7 +426,12 @@ async function hookMode(io, ctx) {
       ...e.unknownAtStop.filter((l, i, a) => a.findIndex((x) => x.key === l.key) === i)
         .map((l) => ({ kind: `model-${l.key}`, text: `Usage guard: can't tell which model this session uses, so the ${label(l.key)} limit isn't applied here.` })),
       ...(d.warns || []),
-      ...headsUp(e.state, ctx.cfg, ctx.now, ctx.fmt, e.view, { effective: effectiveWindow, passed: linePassed }),
+      ...headsUp(e.state, ctx.cfg, ctx.now, ctx.fmt, e.view, {
+        effective: effectiveWindow, passed: linePassed, shownPct,
+        budgets: e.sid && hasCaps(e.view.budgets) ? sessionSummary(e.state, e.sid, e.view.budgets, ctx.cfg, ctx.now) : {},
+        credits: capMode(ctx.cfg) && e.state.creditsOn !== false && e.state.credits && typeof e.state.credits.used === 'number'
+          ? { used: e.state.credits.used, stop: capStop(ctx.cfg) } : null,
+      }),
     ];
     if (warnings.length) return warnOnce(ctx, e.sid, warnings) || out();
     // Nothing set anywhere for this account (not just nothing for this session's model).
@@ -488,6 +507,7 @@ async function runAck(ctx) {
   }
   const credits = refreshed.credits;
   let done;
+  const tripped = !!(refreshed.tripwire && refreshed.tripwire.tripped);
   try {
     done = withLock(ctx, (s) => ({ ...s, credits, tripwire: ack(s.tripwire, credits) }), 3000);
   } catch (e) {
@@ -495,7 +515,7 @@ async function runAck(ctx) {
   }
   if (!done) return { text: 'Usage guard: state is busy; try again.', exitCode: 1 };
   log(ctx.p.log, `ACK baseline ${credits.used}`);
-  return { text: `Usage guard: tripwire cleared; baseline ${dollars(credits.used)}.`, exitCode: 0 };
+  return { text: tripped ? `Usage guard: tripwire cleared; baseline ${dollars(credits.used)}.` : `Usage guard: nothing to clear: no credit stop. ${dollars(credits.used)} spent so far.`, exitCode: 0 };
 }
 
 async function ackMode(io, ctx) {
@@ -541,10 +561,11 @@ async function commandMode(argv, io, ctx) {
   }
   if (cmd === 'set') return send(runSet(base, words));
   if (cmd === 'off' || cmd === 'on') {
+    const said = cmd === 'off' ? tidyDurations(words) : words;
     const all = words.includes('--all');
-    const sessionId = words.find((w) => !w.startsWith('--') && parseDuration(w) === null) || null;
+    const sessionId = said.find((w) => !w.startsWith('--') && parseDuration(w) === null && !/^\d{1,5}(\.\d+)?$/.test(w)) || null;
     const run = cmd === 'off' ? runOff : runOn;
-    return send(run({ ...base, state: readState(ctx.p.state) }, { sessionId, all, words }));
+    return send(run({ ...base, state: readState(ctx.p.state) }, { sessionId, all, words: said }));
   }
   const parsed = cmd === 'limit' ? parseLimitCommand(words) : null;
   if (parsed && parsed.error) return send({ text: parsed.error, exitCode: 1 });

@@ -14,11 +14,11 @@ test('parseLimitWords', () => {
   assert.deepEqual(parseLimitWords(['5h', 'off', '--hard']), { meter: '5h', slot: 'hard', value: 'off' });
   assert.deepEqual(parseLimitWords(['credits', 'off']), { meter: 'credits', slot: 'hard', value: 'off' });
   for (const bad of [[], ['5h'], ['5h', 'abc'], ['5h', '0'], ['5h', '101'], ['5h', '+25', '--hard'],
-    ['fable', '+5'], ['credits', '50%'], ['credits', '-1'], ['5h', '80', '--loud'], ['80', '5h'],
+    ['fable', '+5'], ['credits', '50%'], ['credits', '-1'], ['5h', '80', '--loud'],
     ['5h', '$5'], ['5h', '80', '90'], ['week', '+0']]) {
     const r = parseLimitWords(bad);
     assert.equal(typeof r.error, 'string', bad.join(' '));
-    assert.match(r.error, /^Usage guard: .+ Example: limit 5h 80$/, bad.join(' '));
+    assert.match(r.error, /^Usage guard: .+ Example: limit \S+ \S+/, bad.join(' '));
   }
 });
 
@@ -41,7 +41,7 @@ test('normalizeLimits: scope rules for off, credits and budgets', () => {
   assert.deepEqual(normalizeLimits({ credits: { hard: -1, ask: 5 } }, 'global').limits, {});
   assert.deepEqual(normalizeLimits({ '5h': { budget: 25 }, fable: { budget: 5 } }, 'session').limits, { '5h': { budget: 25 } });
   assert.deepEqual(normalizeLimits({ '5h': { budget: 25 } }, 'global').limits, {});
-  assert.deepEqual(normalizeLimits({ '5h': { ask: -5, hard: '90' } }, 'global').limits, {});
+  assert.deepEqual(normalizeLimits({ '5h': { ask: -5, hard: 'ninety' } }, 'global').limits, {});
 });
 
 test('setLine sets, deletes, and stores off when asked', () => {

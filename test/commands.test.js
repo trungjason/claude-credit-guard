@@ -64,7 +64,7 @@ test('limit writes each scope to its own store', () => {
 test('limit replies name the meter, the number and the scope', () => {
   assert.match(runLimit(ctx, parseLimitCommand(['5h', '80'])).text, /^Usage guard: 5-hour limit set: ask at 80% \(everywhere\)\./);
   assert.match(runLimit(ctx, parseLimitCommand(['week', '90', '--hard', '--project'])).text, /^Usage guard: weekly limit set: hard stop at 90% \(this project\)\./);
-  assert.match(runLimit(ctx, parseLimitCommand(['5h', '+25', '--session'])).text, /^Usage guard: 5-hour budget set: 25 more points \(this session\)\./);
+  assert.match(runLimit(ctx, parseLimitCommand(['5h', '+25', '--session'])).text, /^Usage guard: 5-hour budget set: 25 points from now \(this session\)\./);
   assert.match(runLimit(ctx, parseLimitCommand(['credits', '35'])).text, /^Usage guard: credit budget set to \$35\.00 a month\./);
   assert.match(runLimit(ctx, parseLimitCommand(['credits', 'off'])).text, /credit protection is off/);
   assert.equal(readJson(dataDir, 'config.json').limits.credits.hard, 'off');
@@ -131,7 +131,7 @@ test('limits shows launch lines and the credits row when credits may be spent', 
   const t = runLimits({ ...reload(ctx), env: { USAGE_GUARD_LIMIT: 'week 60' } }).text;
   assert.match(t, /ask at 60% \(set at launch\)/);
   assert.match(t, /resume without USAGE_GUARD_LIMIT/);
-  assert.match(t, /hard stop at 95% \(default\)/);
+  assert.match(t, /stop at 95% \(built-in, continue works\)/);
   assert.match(t, /credits/i);
 });
 
@@ -187,7 +187,7 @@ test('continueCommand ends with continue and the id', () => {
 test('runLimits says when credits are not known yet, and that the defaults apply until then', () => {
   const s = readState(); s.creditsOn = null; save(s);
   const t = runLimits(reload(ctx)).text;
-  assert.match(t, /hard stop at 95% \(default\)/);
+  assert.match(t, /stop at 95% \(built-in, continue works\)/);
   assert.match(t, /credits\s+not known yet/);
   assert.match(t, /until the usage address answers/);
   const off = readState(); off.creditsOn = false; save(off);
@@ -257,7 +257,7 @@ test('off twice and on with nothing paused are harmless (Review Focus 4)', () =>
 test('off with extra words is an error (Review Focus 1)', () => {
   const r = runOff(reload(ctx), { sessionId: 's1', words: ['now'] });
   assert.equal(r.exitCode, 1);
-  assert.match(r.text, /Example: \/credit-guard:off --all/);
+  assert.match(r.text, /Example: \/credit-guard:off 30m/);
   assert.equal(pausedFor(readState(), 's1'), null);
 });
 
